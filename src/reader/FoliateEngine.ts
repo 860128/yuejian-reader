@@ -449,14 +449,22 @@ export class FoliateEngine {
           const currentSel = doc.getSelection()?.toString().trim() ?? '';
           if (hadSelection || currentSel.length > 0) return;
 
-          const target = e.target instanceof Element ? e.target : null;
+          const rawTarget = e.target as Node | null;
+          const target =
+            rawTarget && typeof rawTarget === 'object'
+              ? rawTarget.nodeType === 1
+                ? (rawTarget as Element)
+                : rawTarget.parentElement
+              : null;
           if (target?.closest('a[href]')) return;
 
-          const overlayer = this.#getOverlayerForIndex(index);
-          if (overlayer) {
-            const [hitValue] = overlayer.hitTest({ x: e.clientX, y: e.clientY });
-            if (hitValue && !hitValue.startsWith('foliate-search:')) {
-              return;
+          if (!target?.closest('.yj-qidian-badge')) {
+            const overlayer = this.#getOverlayerForIndex(index);
+            if (overlayer) {
+              const [hitValue] = overlayer.hitTest({ x: e.clientX, y: e.clientY });
+              if (hitValue && !hitValue.startsWith('foliate-search:')) {
+                return;
+              }
             }
           }
 

@@ -7,7 +7,17 @@ export interface QidianOverlayCallbacks {
   onOpenParagraphComment?: (cfi: string, sectionIndex: number, text: string) => void;
 }
 
-const BADGE_STYLE_ID = 'yuejian-qidian-badge-style';
+const INLINE_BADGE_STYLE_ID = 'yj-qidian-inline-style';
+const XHTML_NS = 'http://www.w3.org/1999/xhtml';
+
+function createDocEl<K extends keyof HTMLElementTagNameMap>(
+  doc: Document,
+  tag: K
+): HTMLElementTagNameMap[K] {
+  return (doc.documentElement?.namespaceURI === XHTML_NS
+    ? doc.createElementNS(XHTML_NS, tag)
+    : doc.createElement(tag)) as HTMLElementTagNameMap[K];
+}
 
 const LIGHT_HIGHLIGHT_COLORS: Record<Exclude<HighlightColor, 'none'>, string> = {
   yellow: 'rgba(250, 204, 21, 0.9)',
@@ -25,51 +35,90 @@ const DARK_HIGHLIGHT_COLORS: Record<Exclude<HighlightColor, 'none'>, string> = {
   purple: 'rgba(168, 85, 247, 0.8)',
 };
 
-function ensureBadgeStyle(): void {
-  if (document.getElementById(BADGE_STYLE_ID)) return;
-  const style = document.createElement('style');
-  style.id = BADGE_STYLE_ID;
-  style.textContent = `
-    .qidian-overlay-layer {
-      position: absolute;
-      inset: 0;
-      pointer-events: none;
-      z-index: 20;
-      overflow: hidden;
+function buildInlineBadgeCss(theme: ReaderSettings['theme']): string {
+  const isDark = theme === 'dark';
+  const bg = isDark ? 'rgba(63, 63, 70, 0.88)' : 'rgba(255, 250, 235, 0.96)';
+  const fg = isDark ? '#fbbf24' : '#b45309';
+  const border = isDark ? 'rgba(251, 191, 36, 0.42)' : 'rgba(217, 119, 6, 0.42)';
+  const shadow = isDark ? '0 1px 2px rgba(0, 0, 0, 0.4)' : '0 1px 2px rgba(0, 0, 0, 0.08)';
+
+  return `
+    .yj-qidian-badge {
+      display: inline-flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      vertical-align: 1px !important;
+      margin-left: 5px !important;
+      margin-right: 1px !important;
+      height: 17px !important;
+      min-width: 19px !important;
+      padding: 0 5px !important;
+      border-radius: 9px 9px 9px 2px !important;
+      border: 1px solid ${border} !important;
+      background: ${bg} !important;
+      color: ${fg} !important;
+      font-size: 11px !important;
+      font-weight: 600 !important;
+      font-style: normal !important;
+      line-height: 1 !important;
+      text-indent: 0 !important;
+      letter-spacing: 0 !important;
+      white-space: nowrap !important;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif !important;
+      box-shadow: ${shadow} !important;
+      cursor: pointer !important;
+      user-select: none !important;
+      -webkit-user-select: none !important;
+      -webkit-tap-highlight-color: transparent !important;
+      box-sizing: border-box !important;
+      text-decoration: none !important;
+      transition: transform 0.12s ease !important;
     }
-    .qidian-badge {
-      position: absolute;
-      pointer-events: auto;
-      display: inline-flex;
-      align-items: center;
-      gap: 2px;
-      height: 20px;
-      padding: 0 6px;
-      border-radius: 10px;
-      border: 1px solid rgba(217, 119, 6, 0.35);
-      background: rgba(255, 251, 235, 0.94);
-      color: #b45309;
-      font-size: 11px;
-      font-weight: 600;
+    .yj-qidian-badge::after {
+      content: attr(data-count);
+      display: block;
+      text-indent: 0 !important;
       line-height: 1;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
-      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
-      cursor: pointer;
-      user-select: none;
-      -webkit-tap-highlight-color: transparent;
-      transition: transform 0.12s ease, background-color 0.15s ease;
     }
-    .qidian-badge:active {
+    .yj-qidian-badge:active {
       transform: scale(0.92);
     }
-    .qidian-overlay-layer[data-theme="dark"] .qidian-badge {
-      background: rgba(39, 39, 42, 0.92);
-      border-color: rgba(251, 191, 36, 0.35);
-      color: #fbbf24;
-      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+    .yj-qidian-badge[data-color="blue"] {
+      border-color: rgba(59, 130, 246, 0.45) !important;
+      color: ${isDark ? '#93c5fd' : '#1d4ed8'} !important;
+      background: ${isDark ? 'rgba(30, 58, 138, 0.45)' : 'rgba(239, 246, 255, 0.96)'} !important;
+    }
+    .yj-qidian-badge[data-color="green"] {
+      border-color: rgba(34, 197, 94, 0.45) !important;
+      color: ${isDark ? '#86efac' : '#15803d'} !important;
+      background: ${isDark ? 'rgba(20, 83, 45, 0.45)' : 'rgba(240, 253, 244, 0.96)'} !important;
+    }
+    .yj-qidian-badge[data-color="pink"] {
+      border-color: rgba(236, 72, 153, 0.45) !important;
+      color: ${isDark ? '#f9a8d4' : '#be185d'} !important;
+      background: ${isDark ? 'rgba(131, 24, 67, 0.45)' : 'rgba(253, 242, 248, 0.96)'} !important;
+    }
+    .yj-qidian-badge[data-color="purple"] {
+      border-color: rgba(168, 85, 247, 0.45) !important;
+      color: ${isDark ? '#d8b4fe' : '#7e22ce'} !important;
+      background: ${isDark ? 'rgba(88, 28, 135, 0.45)' : 'rgba(250, 245, 255, 0.96)'} !important;
     }
   `;
-  document.head.appendChild(style);
+}
+
+function ensureDocBadgeStyle(doc: Document, theme: ReaderSettings['theme']): void {
+  const head = doc.head ?? doc.documentElement;
+  if (!head) return;
+  let style = doc.getElementById(INLINE_BADGE_STYLE_ID) as HTMLStyleElement | null;
+  if (!style) {
+    style = createDocEl(doc, 'style');
+    style.id = INLINE_BADGE_STYLE_ID;
+    head.appendChild(style);
+  }
+  const nextCss = buildInlineBadgeCss(theme);
+  if (style.textContent !== nextCss) {
+    style.textContent = nextCss;
+  }
 }
 
 function resolveColor(color: HighlightColor, theme: ReaderSettings['theme']): string | null {
@@ -80,19 +129,15 @@ function resolveColor(color: HighlightColor, theme: ReaderSettings['theme']): st
 
 export class QidianOverlay {
   #engine: FoliateEngine;
-  #stageEl: HTMLElement | null = null;
-  #overlayEl: HTMLDivElement | null = null;
   #callbacks: QidianOverlayCallbacks;
   #annotations: AnnotationItem[] = [];
   #byCfi = new Map<string, AnnotationItem>();
   #drawnCfis = new Set<string>();
+  #docBadgeSignature = new WeakMap<Document, string>();
   #theme: ReaderSettings['theme'] = 'light';
   #showQidianBadges = true;
   #tapParagraphToComment = false;
-  #resizeObserver: ResizeObserver | null = null;
   #viewListeners: Array<{ target: EventTarget; type: string; handler: EventListener }> = [];
-  #rendererScrollTarget: EventTarget | null = null;
-  #rendererScrollHandler: EventListener | null = null;
   #unregisterTapConsumer: (() => void) | null = null;
   #badgeRafId: number | null = null;
 
@@ -106,33 +151,12 @@ export class QidianOverlay {
   }
 
   mount(stageEl: HTMLElement): void {
-    ensureBadgeStyle();
     this.unmount();
 
-    this.#stageEl = stageEl;
     const computedPos = getComputedStyle(stageEl).position;
     if (computedPos === 'static') {
       stageEl.style.position = 'relative';
     }
-
-    const overlay = document.createElement('div');
-    overlay.className = 'qidian-overlay-layer';
-    overlay.dataset.theme = this.#theme;
-    Object.assign(overlay.style, {
-      position: 'absolute',
-      inset: '0',
-      pointerEvents: 'none',
-      zIndex: '20',
-      overflow: 'hidden',
-    });
-    stageEl.appendChild(overlay);
-    this.#overlayEl = overlay;
-
-    this.#resizeObserver = new ResizeObserver(() => {
-      this.scheduleRenderBadges();
-      setTimeout(() => this.scheduleRenderBadges(), 140);
-    });
-    this.#resizeObserver.observe(stageEl);
 
     const view = this.#engine.view;
     if (view) {
@@ -210,37 +234,24 @@ export class QidianOverlay {
     }) as EventListener);
 
     add('create-overlay', ((e: CustomEvent) => {
-      const { index } = (e.detail ?? {}) as { index?: number };
+      const { doc, index } = (e.detail ?? {}) as { doc?: Document; index?: number };
       if (typeof index !== 'number') return;
-      this.#bindRendererScroll(view);
       this.#syncSectionAnnotations(index);
-      this.scheduleRenderBadges();
+      if (doc) {
+        this.#syncDocInlineBadges(doc, index);
+      } else {
+        this.scheduleRenderBadges();
+      }
     }) as EventListener);
 
-    add('load', () => {
-      this.#bindRendererScroll(view);
-      this.scheduleRenderBadges();
-    });
-
-    add('relocate', () => {
-      this.scheduleRenderBadges();
-    });
-  }
-
-  #bindRendererScroll(view: FoliateViewElement): void {
-    const renderer = view.renderer;
-    if (!renderer || renderer === this.#rendererScrollTarget) return;
-
-    if (this.#rendererScrollTarget && this.#rendererScrollHandler) {
-      this.#rendererScrollTarget.removeEventListener('scroll', this.#rendererScrollHandler);
-    }
-
-    const handler: EventListener = () => {
-      this.scheduleRenderBadges();
-    };
-    renderer.addEventListener('scroll', handler);
-    this.#rendererScrollTarget = renderer;
-    this.#rendererScrollHandler = handler;
+    add('load', ((e: CustomEvent) => {
+      const { doc, index } = (e.detail ?? {}) as { doc?: Document; index?: number };
+      if (doc && typeof index === 'number') {
+        this.#syncDocInlineBadges(doc, index);
+      } else {
+        this.scheduleRenderBadges();
+      }
+    }) as EventListener);
   }
 
   #detachViewListeners(): void {
@@ -248,15 +259,22 @@ export class QidianOverlay {
       target.removeEventListener(type, handler);
     }
     this.#viewListeners = [];
-
-    if (this.#rendererScrollTarget && this.#rendererScrollHandler) {
-      this.#rendererScrollTarget.removeEventListener('scroll', this.#rendererScrollHandler);
-    }
-    this.#rendererScrollTarget = null;
-    this.#rendererScrollHandler = null;
   }
 
   #handleTapInDoc(doc: Document, index: number, target: Element): boolean {
+    const badgeEl = target.closest('.yj-qidian-badge') as HTMLElement | null;
+    if (badgeEl) {
+      const annId = badgeEl.dataset.annId;
+      const ann = this.#annotations.find((a) => a.id === annId);
+      if (ann) {
+        this.#callbacks.onBadgeClick?.(
+          ann,
+          this.#engine.toHostRect(doc, badgeEl.getBoundingClientRect(), index)
+        );
+        return true;
+      }
+    }
+
     if (!this.#tapParagraphToComment || this.#engine.isFixedLayout()) {
       return false;
     }
@@ -285,10 +303,8 @@ export class QidianOverlay {
   setTheme(theme: ReaderSettings['theme']): void {
     if (this.#theme === theme) return;
     this.#theme = theme;
-    if (this.#overlayEl) {
-      this.#overlayEl.dataset.theme = theme;
-    }
     this.#redrawActiveHighlights();
+    this.renderBadges();
   }
 
   setShowBadges(show: boolean): void {
@@ -328,7 +344,6 @@ export class QidianOverlay {
     const view = this.#engine.view;
     if (!view?.renderer) return;
 
-    // Remove stale annotations that were deleted
     for (const cfi of Array.from(this.#drawnCfis)) {
       if (!this.#byCfi.has(cfi)) {
         this.#drawnCfis.delete(cfi);
@@ -381,102 +396,84 @@ export class QidianOverlay {
   }
 
   renderBadges(): void {
-    const overlay = this.#overlayEl;
-    const stage = this.#stageEl;
     const view = this.#engine.view;
-    if (!overlay || !stage) return;
+    if (!view?.renderer) return;
+    const contents = view.renderer.getContents?.() ?? [];
+    for (const content of contents) {
+      if (typeof content.index === 'number' && content.doc) {
+        this.#syncDocInlineBadges(content.doc, content.index);
+      }
+    }
+  }
 
-    overlay.replaceChildren();
+  #syncDocInlineBadges(doc: Document, sectionIndex: number): void {
+    const view = this.#engine.view;
+    if (!view) return;
 
-    if (!this.#showQidianBadges || !view || this.#engine.isFixedLayout()) {
+    ensureDocBadgeStyle(doc, this.#theme);
+
+    const sectionBadges =
+      !this.#showQidianBadges || this.#engine.isFixedLayout()
+        ? []
+        : this.#annotations.filter(
+            (ann) => ann.sectionIndex === sectionIndex && ann.thoughts.length > 0 && !ann.isPageComment && ann.cfi
+          );
+
+    const sig = `${this.#showQidianBadges ? '1' : '0'}|${this.#theme}|${sectionBadges
+      .map((a) => `${a.id}:${a.thoughts.length}:${a.color}`)
+      .join(',')}`;
+
+    if (this.#docBadgeSignature.get(doc) === sig) {
       return;
     }
+    this.#docBadgeSignature.set(doc, sig);
 
-    const contents = view.renderer?.getContents?.() ?? [];
-    if (contents.length === 0) return;
+    doc.querySelectorAll('.yj-qidian-badge').forEach((el) => el.remove());
 
-    const stageRect = stage.getBoundingClientRect();
-    if (stageRect.width <= 0 || stageRect.height <= 0) return;
+    for (const ann of sectionBadges) {
+      let target: Range | Element | null = null;
+      try {
+        const resolved = view.resolveCFI(ann.cfi);
+        target = resolved?.anchor?.(doc) ?? null;
+      } catch {
+        target = null;
+      }
+      if (!target) continue;
 
-    const badgeHeight = 20;
-    const badgeMaxWidth = 48;
+      const endNode =
+        target && typeof target === 'object' && 'endContainer' in target
+          ? (target as Range).endContainer
+          : (target as Node);
+      const endEl = endNode.nodeType === 1 ? (endNode as Element) : endNode.parentElement;
+      const block = endEl?.closest('p, li, blockquote, dd, dt, h1, h2, h3, h4, h5, h6');
+      const para =
+        block && block !== doc.body && block !== doc.documentElement
+          ? block
+          : endEl && endEl !== doc.body && endEl !== doc.documentElement
+            ? endEl
+            : null;
+      if (!para) continue;
 
+      const badge = createDocEl(doc, 'span');
+      badge.className = 'yj-qidian-badge';
+      badge.setAttribute('role', 'button');
+      badge.setAttribute('tabindex', '-1');
+      badge.setAttribute('aria-label', `${ann.thoughts.length} 条想法`);
+      badge.setAttribute('contenteditable', 'false');
+      badge.dataset.annId = ann.id;
+      badge.dataset.color = ann.color;
+      badge.dataset.count = ann.thoughts.length > 99 ? '99+' : String(ann.thoughts.length);
+
+      para.appendChild(badge);
+    }
+  }
+
+  #clearActiveDocBadges(): void {
+    const contents = this.#engine.view?.renderer?.getContents?.() ?? [];
     for (const content of contents) {
-      const { index, doc } = content;
-      if (typeof index !== 'number' || !doc) continue;
-
-      const sectionBadges = this.#annotations.filter(
-        (ann) => ann.sectionIndex === index && ann.thoughts.length > 0 && !ann.isPageComment && ann.cfi
-      );
-      if (sectionBadges.length === 0) continue;
-
-      const iframeOffset = this.#engine.getIframeOffset(doc, index);
-
-      for (const ann of sectionBadges) {
-        let target: Range | Element | null = null;
-        try {
-          const resolved = view.resolveCFI(ann.cfi);
-          target = resolved?.anchor?.(doc) ?? null;
-        } catch {
-          target = null;
-        }
-        if (!target) continue;
-
-        const clientRects = target.getClientRects();
-        if (!clientRects || clientRects.length === 0) continue;
-
-        let lastRect: DOMRect | null = null;
-        for (let i = clientRects.length - 1; i >= 0; i--) {
-          const r = clientRects[i];
-          if (r.width > 0 && r.height > 0) {
-            lastRect = r;
-            break;
-          }
-        }
-        if (!lastRect) {
-          lastRect = clientRects[clientRects.length - 1];
-        }
-
-        const anchorCenterXInStage =
-          iframeOffset.left - stageRect.left + (lastRect.left + lastRect.right) / 2;
-        const anchorCenterYInStage =
-          iframeOffset.top - stageRect.top + (lastRect.top + lastRect.bottom) / 2;
-
-        // Skip badges located in off-screen columns or scrolled outside the viewport
-        if (
-          anchorCenterXInStage < -4 ||
-          anchorCenterXInStage > stageRect.width + 4 ||
-          anchorCenterYInStage < -4 ||
-          anchorCenterYInStage > stageRect.height + 4
-        ) {
-          continue;
-        }
-
-        const rawLeft = iframeOffset.left - stageRect.left + lastRect.right + 4;
-        const rawTop =
-          iframeOffset.top -
-          stageRect.top +
-          lastRect.top +
-          Math.max(0, (lastRect.height - badgeHeight) / 2);
-
-        const left = Math.min(Math.max(4, rawLeft), Math.max(4, stageRect.width - badgeMaxWidth));
-        const top = Math.min(Math.max(2, rawTop), Math.max(2, stageRect.height - badgeHeight - 2));
-
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'qidian-badge';
-        btn.setAttribute('aria-label', `${ann.thoughts.length} 条想法`);
-        btn.style.left = `${Math.round(left)}px`;
-        btn.style.top = `${Math.round(top)}px`;
-        btn.textContent = `💬 ${ann.thoughts.length}`;
-
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          e.preventDefault();
-          this.#callbacks.onBadgeClick?.(ann, btn.getBoundingClientRect());
-        });
-
-        overlay.appendChild(btn);
+      if (content.doc) {
+        content.doc.querySelectorAll('.yj-qidian-badge').forEach((el) => el.remove());
+        this.#docBadgeSignature.delete(content.doc);
       }
     }
   }
@@ -499,11 +496,7 @@ export class QidianOverlay {
     this.#unregisterTapConsumer?.();
     this.#unregisterTapConsumer = null;
     this.#detachViewListeners();
-    this.#resizeObserver?.disconnect();
-    this.#resizeObserver = null;
-    this.#overlayEl?.remove();
-    this.#overlayEl = null;
-    this.#stageEl = null;
+    this.#clearActiveDocBadges();
   }
 
   destroy(): void {
