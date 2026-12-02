@@ -602,7 +602,7 @@ body {
 .yj-page-comment-fab {
   position: absolute;
   right: 16px;
-  bottom: calc(28px + env(safe-area-inset-bottom));
+  bottom: calc(132px + env(safe-area-inset-bottom));
   z-index: 30;
   background: rgba(24, 24, 27, 0.85);
   color: #fbbf24;
@@ -613,6 +613,13 @@ body {
   font-weight: 700;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
   cursor: pointer;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.yj-fab-hidden {
+  opacity: 0;
+  transform: translateY(12px);
+  pointer-events: none;
 }
 
 /* Selection Floating Pill */
@@ -945,7 +952,7 @@ body {
 .yj-spread-fab {
   position: absolute;
   left: 16px;
-  bottom: calc(28px + env(safe-area-inset-bottom));
+  bottom: calc(132px + env(safe-area-inset-bottom));
   z-index: 30;
   background: rgba(24, 24, 27, 0.85);
   color: #60a5fa;
@@ -956,6 +963,7 @@ body {
   font-weight: 700;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
   cursor: pointer;
+  transition: opacity 0.2s ease, transform 0.2s ease;
 }
 
 .yj-spread-backdrop {

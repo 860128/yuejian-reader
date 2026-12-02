@@ -334,7 +334,12 @@ export class ReaderView {
     const chEl = this.statusStripEl.querySelector('#yj-st-chapter');
     const pctEl = this.statusStripEl.querySelector('#yj-st-pct');
     if (chEl) chEl.textContent = info.chapterTitle || this.book.title;
-    if (pctEl) pctEl.textContent = `${pct}%`;
+    const isFixed =
+      this.engine.isFixedLayout() || Boolean(this.book.isMangaMode) || Boolean(this.mangaScroll);
+    const pageCommentCount = isFixed ? this.qidian.getFixedPageComments(info.index) : 0;
+    if (pctEl) {
+      pctEl.textContent = pageCommentCount > 0 ? `💬 ${pageCommentCount} · ${pct}%` : `${pct}%`;
+    }
 
     const slider = this.bottomHudEl.querySelector('#yj-rd-progress-slider') as HTMLInputElement | null;
     if (slider) slider.value = String(Math.round((info.fraction || 0) * 1000));
@@ -743,6 +748,8 @@ export class ReaderView {
     this.hudVisible = visible;
     this.topHudEl.classList.toggle('hidden', !visible);
     this.bottomHudEl.classList.toggle('hidden', !visible);
+    this.pageCommentFabEl?.classList.toggle('yj-fab-hidden', !visible);
+    this.spreadFabEl?.classList.toggle('yj-fab-hidden', !visible);
   }
 
   private handleSelection(sel: SelectionInfo | null): void {
@@ -909,6 +916,7 @@ export class ReaderView {
       this.stageEl.appendChild(fab);
       this.pageCommentFabEl = fab;
     }
+    this.pageCommentFabEl.classList.toggle('yj-fab-hidden', !this.hudVisible);
     this.pageCommentFabEl.textContent = count > 0 ? `💬 本页说 (${count})` : `💬 本页说`;
 
     if (this.engine.getSectionCount() >= 2) {
@@ -923,9 +931,7 @@ export class ReaderView {
         this.stageEl.appendChild(sfab);
         this.spreadFabEl = sfab;
       }
-      this.spreadFabEl.style.bottom = this.zoomResetFabEl
-        ? 'calc(68px + env(safe-area-inset-bottom))'
-        : 'calc(28px + env(safe-area-inset-bottom))';
+      this.spreadFabEl.classList.toggle('yj-fab-hidden', !this.hudVisible);
     } else {
       this.spreadFabEl?.remove();
       this.spreadFabEl = null;
@@ -985,6 +991,7 @@ export class ReaderView {
         btn.className = 'yj-page-comment-fab';
         btn.style.left = '16px';
         btn.style.right = 'auto';
+        btn.style.bottom = 'calc(28px + env(safe-area-inset-bottom))';
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
           this.manga.resetZoom();
@@ -996,11 +1003,6 @@ export class ReaderView {
     } else {
       this.zoomResetFabEl?.remove();
       this.zoomResetFabEl = null;
-    }
-    if (this.spreadFabEl) {
-      this.spreadFabEl.style.bottom = this.zoomResetFabEl
-        ? 'calc(68px + env(safe-area-inset-bottom))'
-        : 'calc(28px + env(safe-area-inset-bottom))';
     }
   }
 
