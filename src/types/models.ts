@@ -3,6 +3,9 @@ export type BookFormat = 'epub' | 'pdf' | 'mobi' | 'azw3' | 'fb2' | 'cbz' | 'txt
 export type HighlightColor = 'yellow' | 'green' | 'blue' | 'pink' | 'purple' | 'none';
 export type HighlightStyle = 'highlight' | 'underline' | 'squiggly' | 'thought-only';
 
+export type BookshelfSortTab = 'default' | 'progress' | 'title' | 'category' | 'wordCount' | 'shelves';
+export type ProgressBucket = 'unread' | 'started' | 'reading' | 'finished';
+
 export interface BookRecord {
   id: string;
   title: string;
@@ -23,6 +26,31 @@ export interface BookRecord {
   mangaBleed?: boolean;
   mangaScroll?: boolean;
   notesCount: number;
+  // v2.0 WeRead-inspired metadata & reading state
+  publisher?: string;
+  category?: string;
+  wordCount?: number;
+  isFinished?: boolean;
+  finishedAt?: number;
+  readingSeconds?: number;
+  rating?: 'recommend' | 'ok' | 'meh';
+  review?: string;
+}
+
+export interface ReadingDailyLog {
+  id: string; // `${dateKey}__${bookId}`
+  dateKey: string; // YYYY-MM-DD
+  yearMonth: string; // YYYY-MM
+  year: string; // YYYY
+  bookId: string;
+  seconds: number;
+  updatedAt: number;
+}
+
+export interface UserProfile {
+  nickname: string;
+  avatarText: string;
+  joinedAt: number;
 }
 
 export interface ShelfGroup {

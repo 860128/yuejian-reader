@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import { getAllBooks, saveBook, saveBookBlob, saveAnnotation } from './db';
+import { getAllBooks, saveBook, saveBookBlob, saveAnnotation, addReadingSeconds } from './db';
 import { generateTypographyCover } from './bookIngest';
 import { AnnotationItem, BookRecord } from '../types/models';
 
@@ -104,6 +104,11 @@ export async function seedSampleBooksIfNeeded(): Promise<void> {
       lastReadAt: Date.now(),
       progress: 0,
       notesCount: 3,
+      publisher: '阅见数字出版',
+      category: '科普技术',
+      wordCount: 2400,
+      readingSeconds: 0,
+      isFinished: false,
     };
     await saveBook(guideRecord);
     await saveBookBlob(guideRecord.id, guideBlob);
@@ -248,6 +253,11 @@ export async function seedSampleBooksIfNeeded(): Promise<void> {
       mangaRtl: true,
       mangaBleed: true,
       notesCount: 1,
+      publisher: '阅见美术组',
+      category: '漫画绘本',
+      wordCount: 0,
+      readingSeconds: 0,
+      isFinished: false,
     };
     await saveBook(mangaRecord);
     await saveBookBlob(mangaRecord.id, mangaBlob);
@@ -274,6 +284,16 @@ export async function seedSampleBooksIfNeeded(): Promise<void> {
       updatedAt: Date.now() - 600000,
     };
     await saveAnnotation(mangaAnn);
+
+    const daysAgo = (days: number): Date => {
+      const d = new Date();
+      d.setDate(d.getDate() - days);
+      return d;
+    };
+    await addReadingSeconds('book_sample_guide', 540, daysAgo(3));
+    await addReadingSeconds('book_sample_guide', 720, daysAgo(2));
+    await addReadingSeconds('book_sample_manga', 920, daysAgo(1));
+    await addReadingSeconds('book_sample_guide', 600, daysAgo(0));
 
     localStorage.setItem('yj_seeded', '1');
   } catch (e) {

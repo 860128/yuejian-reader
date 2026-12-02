@@ -1,7 +1,15 @@
-import { BookRecord, ShelfGroup, AnnotationItem, ReaderSettings } from '../types/models';
+import {
+  BookRecord,
+  ShelfGroup,
+  AnnotationItem,
+  ReaderSettings,
+  ReadingDailyLog,
+  UserProfile,
+} from '../types/models';
+import { classifyBook, estimateWordCount } from './bookClassifier';
 
 const DB_NAME = 'yuejian_db_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -34,6 +42,14 @@ export function openDb(): Promise<IDBDatabase> {
 
       if (!db.objectStoreNames.contains('settings')) {
         db.createObjectStore('settings', { keyPath: 'key' });
+      }
+
+      if (!db.objectStoreNames.contains('readingLogs')) {
+        const logStore = db.createObjectStore('readingLogs', { keyPath: 'id' });
+        logStore.createIndex('dateKey', 'dateKey', { unique: false });
+        logStore.createIndex('bookId', 'bookId', { unique: false });
+        logStore.createIndex('yearMonth', 'yearMonth', { unique: false });
+        logStore.createIndex('year', 'year', { unique: false });
       }
     };
   });
@@ -282,6 +298,205 @@ export async function saveReaderSettings(settings: ReaderSettings): Promise<void
   });
 }
 
+// Date & Reading Logs (v2.0)
+export function formatDateKey(date: Date = new Date()): {
+  dateKey: string;
+  yearMonth: string;
+  year: string;
+} {
+  const y = String(date.getFullYear());
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return {
+    dateKey: `${y}-${m}-${d}`,
+    yearMonth: `${y}-${m}`,
+    year: y,
+  };
+}
+
+export async function addReadingSeconds(
+  bookId: string,
+  seconds: number,
+  dateOverride?: Date
+): Promise<void> {
+  const delta = Math.round(seconds);
+  if (!bookId || !Number.isFinite(delta) || delta <= 0) return;
+
+  const targetDate = dateOverride ?? new Date();
+  const { dateKey, yearMonth, year } = formatDateKey(targetDate);
+  const logId = `${dateKey}__${bookId}`;
+  const eventTs = targetDate.getTime();
+
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(['readingLogs', 'books'], 'readwrite');
+    tx.onerror = () => reject(tx.error);
+    tx.oncomplete = () => resolve();
+
+    const logStore = tx.objectStore('readingLogs');
+    const logReq = logStore.get(logId);
+    logReq.onsuccess = () => {
+      const existing = logReq.result as ReadingDailyLog | undefined;
+      const updatedLog: ReadingDailyLog = existing
+        ? {
+            ...existing,
+            seconds: (existing.seconds || 0) + delta,
+            updatedAt: Date.now(),
+          }
+        : {
+            id: logId,
+            dateKey,
+            yearMonth,
+            year,
+            bookId,
+            seconds: delta,
+            updatedAt: Date.now(),
+          };
+      logStore.put(updatedLog);
+    };
+
+    const bookStore = tx.objectStore('books');
+    const bookReq = bookStore.get(bookId);
+    bookReq.onsuccess = () => {
+      const book = bookReq.result as BookRecord | undefined;
+      if (!book) return;
+      book.readingSeconds = (book.readingSeconds || 0) + delta;
+      book.lastReadAt = Math.max(book.lastReadAt || 0, eventTs);
+      bookStore.put(book);
+    };
+  });
+}
+
+export async function getAllReadingLogs(): Promise<ReadingDailyLog[]> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('readingLogs', 'readonly');
+    const store = tx.objectStore('readingLogs');
+    const req = store.getAll();
+    req.onsuccess = () => resolve(req.result || []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+// User Profile (v2.0)
+export async function getUserProfile(): Promise<UserProfile> {
+  const db = await openDb();
+  const existing = await new Promise<UserProfile | undefined>((resolve, reject) => {
+    const tx = db.transaction('settings', 'readonly');
+    const store = tx.objectStore('settings');
+    const req = store.get('profile');
+    req.onsuccess = () => {
+      const val = req.result?.value as Partial<UserProfile> | undefined;
+      if (val && typeof val.nickname === 'string') {
+        resolve({
+          nickname: val.nickname || '书友',
+          avatarText: val.avatarText || '阅',
+          joinedAt: typeof val.joinedAt === 'number' ? val.joinedAt : Date.now(),
+        });
+      } else {
+        resolve(undefined);
+      }
+    };
+    req.onerror = () => reject(req.error);
+  });
+
+  if (existing) return existing;
+
+  const defaultProfile: UserProfile = {
+    nickname: '书友',
+    avatarText: '阅',
+    joinedAt: Date.now(),
+  };
+  await saveUserProfile(defaultProfile);
+  return defaultProfile;
+}
+
+export async function saveUserProfile(profile: UserProfile): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('settings', 'readwrite');
+    const store = tx.objectStore('settings');
+    const req = store.put({ key: 'profile', value: profile });
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+  });
+}
+
+// V1 -> V2 Metadata Backfill
+export async function backfillBooksV2Metadata(): Promise<void> {
+  const books = await getAllBooks();
+  for (const book of books) {
+    const needsCategory = !book.category || book.category === '其他';
+    const needsWordCount = typeof book.wordCount !== 'number';
+    const needsReadingSeconds = typeof book.readingSeconds !== 'number';
+    const needsIsFinished = typeof book.isFinished !== 'boolean';
+    const needsSamplePublisher =
+      !book.publisher && (book.id === 'book_sample_guide' || book.id === 'book_sample_manga');
+
+    if (
+      !needsCategory &&
+      !needsWordCount &&
+      !needsReadingSeconds &&
+      !needsIsFinished &&
+      !needsSamplePublisher
+    ) {
+      continue;
+    }
+
+    const updated: BookRecord = {
+      ...book,
+      publisher: needsSamplePublisher
+        ? book.id === 'book_sample_guide'
+          ? '阅见数字出版'
+          : '阅见美术组'
+        : book.publisher,
+      category: needsCategory
+        ? classifyBook({
+            title: book.title,
+            author: book.author,
+            publisher: book.publisher,
+            format: book.format,
+            isMangaMode: book.isMangaMode,
+          })
+        : book.category,
+      wordCount: needsWordCount
+        ? estimateWordCount({
+            format: book.format,
+            fileSize: book.fileSize,
+          })
+        : book.wordCount,
+      readingSeconds: needsReadingSeconds ? 0 : book.readingSeconds,
+      isFinished: needsIsFinished ? false : book.isFinished,
+    };
+
+    await saveBook(updated);
+  }
+
+  // If upgrading from v1.x with only starter books and zero reading logs yet, seed initial demo logs once
+  if (typeof localStorage !== 'undefined' && localStorage.getItem('yj_v2_sample_logs') !== '1') {
+    localStorage.setItem('yj_v2_sample_logs', '1');
+    const existingLogs = await getAllReadingLogs();
+    if (existingLogs.length === 0) {
+      const hasGuide = books.some((b) => b.id === 'book_sample_guide' && (b.readingSeconds ?? 0) === 0);
+      const hasManga = books.some((b) => b.id === 'book_sample_manga' && (b.readingSeconds ?? 0) === 0);
+      const daysAgo = (d: number): Date => {
+        const dt = new Date();
+        dt.setDate(dt.getDate() - d);
+        return dt;
+      };
+      if (hasGuide) {
+        await addReadingSeconds('book_sample_guide', 540, daysAgo(3));
+        await addReadingSeconds('book_sample_guide', 720, daysAgo(1));
+        await addReadingSeconds('book_sample_guide', 600, daysAgo(0));
+      }
+      if (hasManga) {
+        await addReadingSeconds('book_sample_manga', 500, daysAgo(2));
+        await addReadingSeconds('book_sample_manga', 420, daysAgo(0));
+      }
+    }
+  }
+}
+
 // Export / Backup
 export async function exportNotesAsMarkdown(bookId?: string): Promise<string> {
   const books = await getAllBooks();
@@ -330,15 +545,186 @@ export async function exportBackupJson(): Promise<string> {
   const books = await getAllBooks();
   const shelves = await getAllShelves();
   const annotations = await getAllAnnotations();
+  const readingLogs = await getAllReadingLogs();
   const settings = await getReaderSettings();
+  const profile = await getUserProfile();
 
   const backup = {
-    version: 1,
+    version: 2,
     exportedAt: Date.now(),
     books,
     shelves,
     annotations,
+    readingLogs,
     settings,
+    profile,
   };
   return JSON.stringify(backup, null, 2);
+}
+
+export async function importBackupJson(
+  jsonStr: string
+): Promise<{ books: number; annotations: number; logs: number }> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonStr);
+  } catch {
+    throw new Error('备份文件不是有效的 JSON 格式');
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('备份数据结构无效');
+  }
+
+  const data = parsed as {
+    books?: unknown;
+    shelves?: unknown;
+    annotations?: unknown;
+    readingLogs?: unknown;
+    settings?: unknown;
+    profile?: unknown;
+  };
+
+  const rawBooks = Array.isArray(data.books) ? data.books : [];
+  const rawShelves = Array.isArray(data.shelves) ? data.shelves : [];
+  const rawAnnotations = Array.isArray(data.annotations) ? data.annotations : [];
+  const rawLogs = Array.isArray(data.readingLogs) ? data.readingLogs : [];
+
+  const db = await openDb();
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(
+      ['books', 'shelves', 'annotations', 'readingLogs', 'settings'],
+      'readwrite'
+    );
+
+    let booksCount = 0;
+    let annotationsCount = 0;
+    let logsCount = 0;
+
+    tx.onerror = () => reject(tx.error);
+    tx.oncomplete = () =>
+      resolve({
+        books: booksCount,
+        annotations: annotationsCount,
+        logs: logsCount,
+      });
+
+    const bookStore = tx.objectStore('books');
+    for (const item of rawBooks) {
+      if (!item || typeof item !== 'object') continue;
+      const b = item as Partial<BookRecord>;
+      if (typeof b.id !== 'string' || !b.id || typeof b.title !== 'string') continue;
+
+      const normalizedBook: BookRecord = {
+        ...b,
+        id: b.id,
+        title: b.title,
+        author: typeof b.author === 'string' ? b.author : '未知作者',
+        format: b.format || 'epub',
+        fileSize: typeof b.fileSize === 'number' ? b.fileSize : 0,
+        fileName: typeof b.fileName === 'string' ? b.fileName : `${b.title}.epub`,
+        shelfIds: Array.isArray(b.shelfIds) ? b.shelfIds : ['reading'],
+        addedAt: typeof b.addedAt === 'number' ? b.addedAt : Date.now(),
+        lastReadAt: typeof b.lastReadAt === 'number' ? b.lastReadAt : Date.now(),
+        progress: typeof b.progress === 'number' ? b.progress : 0,
+        notesCount: typeof b.notesCount === 'number' ? b.notesCount : 0,
+        category:
+          b.category ||
+          classifyBook({
+            title: b.title,
+            author: typeof b.author === 'string' ? b.author : undefined,
+            publisher: b.publisher,
+            format: b.format || 'epub',
+            isMangaMode: b.isMangaMode,
+          }),
+        wordCount:
+          typeof b.wordCount === 'number'
+            ? b.wordCount
+            : estimateWordCount({
+                format: b.format || 'epub',
+                fileSize: typeof b.fileSize === 'number' ? b.fileSize : 0,
+              }),
+        readingSeconds: typeof b.readingSeconds === 'number' ? b.readingSeconds : 0,
+        isFinished: typeof b.isFinished === 'boolean' ? b.isFinished : false,
+      };
+      bookStore.put(normalizedBook);
+      booksCount++;
+    }
+
+    const shelfStore = tx.objectStore('shelves');
+    for (const item of rawShelves) {
+      if (!item || typeof item !== 'object') continue;
+      const s = item as Partial<ShelfGroup>;
+      if (typeof s.id !== 'string' || !s.id || typeof s.name !== 'string') continue;
+      shelfStore.put({
+        id: s.id,
+        name: s.name,
+        createdAt: typeof s.createdAt === 'number' ? s.createdAt : Date.now(),
+        sortOrder: typeof s.sortOrder === 'number' ? s.sortOrder : 0,
+      } satisfies ShelfGroup);
+    }
+
+    const annStore = tx.objectStore('annotations');
+    for (const item of rawAnnotations) {
+      if (!item || typeof item !== 'object') continue;
+      const a = item as Partial<AnnotationItem>;
+      if (typeof a.id !== 'string' || !a.id || typeof a.bookId !== 'string' || !a.bookId) continue;
+      annStore.put({
+        ...a,
+        id: a.id,
+        bookId: a.bookId,
+        cfi: typeof a.cfi === 'string' ? a.cfi : '',
+        sectionIndex: typeof a.sectionIndex === 'number' ? a.sectionIndex : 0,
+        selectedText: typeof a.selectedText === 'string' ? a.selectedText : '',
+        color: a.color || 'yellow',
+        style: a.style || 'highlight',
+        thoughts: Array.isArray(a.thoughts) ? a.thoughts : [],
+        createdAt: typeof a.createdAt === 'number' ? a.createdAt : Date.now(),
+        updatedAt: typeof a.updatedAt === 'number' ? a.updatedAt : Date.now(),
+      } satisfies AnnotationItem);
+      annotationsCount++;
+    }
+
+    const logStore = tx.objectStore('readingLogs');
+    for (const item of rawLogs) {
+      if (!item || typeof item !== 'object') continue;
+      const l = item as Partial<ReadingDailyLog>;
+      if (typeof l.id !== 'string' || !l.id || typeof l.dateKey !== 'string' || typeof l.bookId !== 'string') {
+        continue;
+      }
+      const yearMonth = typeof l.yearMonth === 'string' ? l.yearMonth : l.dateKey.slice(0, 7);
+      const year = typeof l.year === 'string' ? l.year : l.dateKey.slice(0, 4);
+      logStore.put({
+        id: l.id,
+        dateKey: l.dateKey,
+        yearMonth,
+        year,
+        bookId: l.bookId,
+        seconds: typeof l.seconds === 'number' && l.seconds > 0 ? l.seconds : 0,
+        updatedAt: typeof l.updatedAt === 'number' ? l.updatedAt : Date.now(),
+      } satisfies ReadingDailyLog);
+      logsCount++;
+    }
+
+    const settingsStore = tx.objectStore('settings');
+    if (data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings)) {
+      settingsStore.put({
+        key: 'reader',
+        value: { ...DEFAULT_READER_SETTINGS, ...(data.settings as Partial<ReaderSettings>) },
+      });
+    }
+
+    if (data.profile && typeof data.profile === 'object' && !Array.isArray(data.profile)) {
+      const p = data.profile as Partial<UserProfile>;
+      settingsStore.put({
+        key: 'profile',
+        value: {
+          nickname: typeof p.nickname === 'string' && p.nickname.trim() ? p.nickname : '书友',
+          avatarText: typeof p.avatarText === 'string' && p.avatarText.trim() ? p.avatarText : '阅',
+          joinedAt: typeof p.joinedAt === 'number' ? p.joinedAt : Date.now(),
+        } satisfies UserProfile,
+      });
+    }
+  });
 }

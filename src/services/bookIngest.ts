@@ -1,6 +1,7 @@
 import { BookRecord, BookFormat } from '../types/models';
 import { saveBook, saveBookBlob } from './db';
 import { makeTxtBook } from './txtBookAdapter';
+import { classifyBook, estimateWordCount } from './bookClassifier';
 
 export function detectFormat(fileName: string): BookFormat | null {
   const lower = fileName.toLowerCase();
@@ -154,19 +155,30 @@ export async function ingestBookFile(opts: {
   let coverDataUrl = '';
   let isFixedLayout = false;
 
-  const extractionPromise = (async (): Promise<{
+  interface ExtractedMetadata {
     title?: string;
     author?: string;
+    publisher?: string;
+    subject?: string;
+    description?: string;
+    totalSectionBytes?: number;
+    exactTextLength?: number;
     coverBlob?: Blob | null;
     isFixed?: boolean;
-  }> => {
+  }
+
+  const extractionPromise = (async (): Promise<ExtractedMetadata> => {
     try {
       if (format === 'txt') {
         const txtBook = await makeTxtBook(file);
+        const exactTextLength = Array.isArray(txtBook.sections)
+          ? txtBook.sections.reduce((sum, s) => sum + (typeof s.size === 'number' ? s.size : 0), 0)
+          : undefined;
         txtBook.destroy?.();
         return {
           title: txtBook.metadata?.title || cleanName,
           author: txtBook.metadata?.author || '本地文本',
+          exactTextLength,
         };
       }
       // Avoid loading huge (>80MB) PDFs in full during quick shelf ingest
@@ -177,7 +189,14 @@ export async function ingestBookFile(opts: {
       const foliateUrl = new URL('/foliate-js/view.js', window.location.origin).href;
       const mod = (await import(/* @vite-ignore */ foliateUrl)) as {
         makeBook: (f: File) => Promise<{
-          metadata?: { title?: unknown; author?: unknown };
+          metadata?: {
+            title?: unknown;
+            author?: unknown;
+            publisher?: unknown;
+            subject?: unknown;
+            description?: unknown;
+          };
+          sections?: Array<{ size?: number }>;
           rendition?: { layout?: string };
           getCover?: () => Promise<Blob | null>;
           destroy?: () => void;
@@ -186,25 +205,37 @@ export async function ingestBookFile(opts: {
       const book = await mod.makeBook(file);
       const t = normalizeMetaText(book.metadata?.title) || cleanName;
       const a = normalizeMetaText(book.metadata?.author) || (format === 'pdf' ? 'PDF 文档' : '本地导入');
+      const publisher = normalizeMetaText(book.metadata?.publisher) || undefined;
+      const subject = normalizeMetaText(book.metadata?.subject) || undefined;
+      const description = normalizeMetaText(book.metadata?.description) || undefined;
+      const totalSectionBytes = Array.isArray(book.sections)
+        ? book.sections.reduce((sum, s) => sum + (typeof s?.size === 'number' && s.size > 0 ? s.size : 0), 0)
+        : undefined;
       const isFixed = book.rendition?.layout === 'pre-paginated' || format === 'pdf' || format === 'cbz';
       let coverBlob: Blob | null = null;
       if (typeof book.getCover === 'function') {
         coverBlob = await book.getCover().catch(() => null);
       }
       book.destroy?.();
-      return { title: t, author: a, coverBlob, isFixed };
+      return {
+        title: t,
+        author: a,
+        publisher,
+        subject,
+        description,
+        totalSectionBytes,
+        coverBlob,
+        isFixed,
+      };
     } catch (e) {
       console.warn('Metadata extraction fallback:', e);
       return { title: cleanName, author: '本地导入' };
     }
   })();
 
-  const timeoutPromise = new Promise<{
-    title?: string;
-    author?: string;
-    coverBlob?: Blob | null;
-    isFixed?: boolean;
-  }>((resolve) => setTimeout(() => resolve({ title: cleanName, author: '本地导入' }), 15000));
+  const timeoutPromise = new Promise<ExtractedMetadata>((resolve) =>
+    setTimeout(() => resolve({ title: cleanName, author: '本地导入' }), 15000)
+  );
 
   const extracted = await Promise.race([extractionPromise, timeoutPromise]);
   if (extracted.title) title = extracted.title;
@@ -234,6 +265,22 @@ export async function ingestBookFile(opts: {
     shelfIds.push('reading');
   }
 
+  const category = classifyBook({
+    title,
+    author,
+    publisher: extracted.publisher,
+    subject: extracted.subject,
+    description: extracted.description,
+    format,
+    isMangaMode,
+  });
+  const wordCount = estimateWordCount({
+    format,
+    fileSize,
+    totalSectionBytes: extracted.totalSectionBytes,
+    exactTextLength: extracted.exactTextLength,
+  });
+
   const bookId = 'book_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
 
   const record: BookRecord = {
@@ -253,6 +300,11 @@ export async function ingestBookFile(opts: {
     mangaRtl,
     mangaBleed,
     notesCount: 0,
+    publisher: extracted.publisher,
+    category,
+    wordCount,
+    readingSeconds: 0,
+    isFinished: false,
   };
 
   await saveBook(record);

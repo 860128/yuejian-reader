@@ -9,12 +9,14 @@ import type {
 import {
   deleteAnnotation,
   getAnnotationsByBook,
+  getBook,
   getBookBlob,
   getReaderSettings,
   saveAnnotation,
   saveBook,
   saveReaderSettings,
 } from '../services/db';
+import { ReadingTracker } from '../services/readingTracker';
 import { loadBookFile } from '../services/nativeBridge';
 import { FoliateEngine, RelocateInfo, SelectionInfo, TocItem } from '../reader/FoliateEngine';
 import { BookSearchHit } from '../services/globalSearch';
@@ -50,6 +52,9 @@ export class ReaderView {
   private pageCurl: PageCurlEngine;
   private mangaScroll: MangaScrollView | null = null;
   private mangaScrollHostEl: HTMLDivElement | null = null;
+  private readingTracker: ReadingTracker;
+  private finishPromptShown = false;
+  private finishBannerEl: HTMLDivElement | null = null;
 
   private shellEl!: HTMLDivElement;
   private stageEl!: HTMLDivElement;
@@ -108,6 +113,7 @@ export class ReaderView {
       mangaBleed: Boolean(book.mangaBleed),
     });
     this.pageCurl = new PageCurlEngine();
+    this.readingTracker = new ReadingTracker();
   }
 
   public async mount(): Promise<void> {
@@ -120,6 +126,7 @@ export class ReaderView {
     await this.engine.mount(this.viewportEl);
     this.pageCurl.mount(this.stageEl);
     this.qidian.mount(this.stageEl);
+    this.readingTracker.start(this.book.id);
     this.qidian.setTheme(this.settings.theme);
     this.qidian.setShowBadges(this.settings.showQidianBadges);
     this.qidian.setTapParagraphToComment(this.settings.tapParagraphToComment);
@@ -199,6 +206,7 @@ export class ReaderView {
         <div style="font-weight:700; font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(this.book.title)}</div>
       </div>
       <div style="display:flex; align-items:center; gap:6px;">
+        <button id="yj-rd-finish" class="yj-icon-btn ${this.book.isFinished ? 'active' : ''}" title="标记读完">${this.book.isFinished ? '✓ 已读完' : '读完'}</button>
         <button id="yj-rd-search" class="yj-icon-btn" title="书内搜索">🔍</button>
         <button id="yj-rd-para-mode" class="yj-icon-btn ${this.settings.tapParagraphToComment ? 'active' : ''}" title="点按段落写段评">段评</button>
       </div>
@@ -242,6 +250,7 @@ export class ReaderView {
 
     // HUD buttons
     this.topHudEl.querySelector('#yj-rd-back')?.addEventListener('click', () => this.close());
+    this.topHudEl.querySelector('#yj-rd-finish')?.addEventListener('click', () => void this.toggleFinishedState());
     this.topHudEl.querySelector('#yj-rd-search')?.addEventListener('click', () => this.openSearchSheet());
     this.topHudEl.querySelector('#yj-rd-para-mode')?.addEventListener('click', async (e) => {
       this.settings.tapParagraphToComment = !this.settings.tapParagraphToComment;
@@ -320,6 +329,7 @@ export class ReaderView {
 
   private handleRelocate(info: RelocateInfo): void {
     this.currentRelocate = info;
+    this.readingTracker.notifyActivity();
     const pct = Math.round((info.fraction || 0) * 100);
     const chEl = this.statusStripEl.querySelector('#yj-st-chapter');
     const pctEl = this.statusStripEl.querySelector('#yj-st-pct');
@@ -331,16 +341,79 @@ export class ReaderView {
 
     this.updateFixedPageFab();
 
+    if ((info.fraction || 0) >= 0.98 && !this.book.isFinished && !this.finishPromptShown) {
+      this.finishPromptShown = true;
+      this.showFinishPromptBanner();
+    }
+
     if (this.saveProgressTimer) clearTimeout(this.saveProgressTimer);
     this.saveProgressTimer = setTimeout(() => {
-      this.book.progress = info.fraction || 0;
-      this.book.lastLocation = info.cfi || String(info.fraction || 0);
-      this.book.lastReadAt = Date.now();
-      void saveBook(this.book).then(() => this.callbacks.onBookUpdated?.(this.book));
+      void (async () => {
+        const latest = await getBook(this.book.id);
+        const merged: BookRecord = {
+          ...(latest ?? this.book),
+          ...this.book,
+          readingSeconds: latest?.readingSeconds ?? this.book.readingSeconds ?? 0,
+          progress: info.fraction || 0,
+          lastLocation: info.cfi || String(info.fraction || 0),
+          lastReadAt: Date.now(),
+        };
+        this.book = merged;
+        await saveBook(merged);
+        this.callbacks.onBookUpdated?.(merged);
+      })();
     }, 350);
   }
 
+  private async toggleFinishedState(forceFinished?: boolean): Promise<void> {
+    const next = forceFinished !== undefined ? forceFinished : !this.book.isFinished;
+    const latest = await getBook(this.book.id);
+    const merged: BookRecord = {
+      ...(latest ?? this.book),
+      ...this.book,
+      readingSeconds: latest?.readingSeconds ?? this.book.readingSeconds ?? 0,
+      isFinished: next,
+      finishedAt: next ? (this.book.finishedAt ?? Date.now()) : undefined,
+      progress: next ? Math.max(this.book.progress || 0, 1) : this.book.progress,
+    };
+    this.book = merged;
+    await saveBook(merged);
+    this.callbacks.onBookUpdated?.(merged);
+
+    const btn = this.topHudEl.querySelector('#yj-rd-finish');
+    if (btn) {
+      btn.classList.toggle('active', next);
+      btn.textContent = next ? '✓ 已读完' : '读完';
+    }
+    this.finishBannerEl?.remove();
+    this.finishBannerEl = null;
+  }
+
+  private showFinishPromptBanner(): void {
+    if (this.finishBannerEl) return;
+    const banner = document.createElement('div');
+    banner.style.cssText =
+      'position:absolute; top:calc(16px + env(safe-area-inset-top)); left:50%; transform:translateX(-50%); z-index:45; background:rgba(24,24,27,0.92); color:#fff; padding:8px 14px; border-radius:999px; display:flex; align-items:center; gap:10px; font-size:12px; box-shadow:0 6px 18px rgba(0,0,0,0.28); white-space:nowrap;';
+    banner.innerHTML = `
+      <span>🎉 已读至全书末尾</span>
+      <button id="yj-banner-finish-btn" style="background:#F5A623; color:#fff; border:none; border-radius:999px; padding:4px 10px; font-size:12px; font-weight:700; cursor:pointer;">标记为已读完</button>
+      <button id="yj-banner-dismiss-btn" style="background:none; color:#a1a1aa; border:none; font-size:14px; cursor:pointer;">✕</button>
+    `;
+    banner.querySelector('#yj-banner-finish-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void this.toggleFinishedState(true);
+    });
+    banner.querySelector('#yj-banner-dismiss-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      banner.remove();
+      this.finishBannerEl = null;
+    });
+    this.stageEl.appendChild(banner);
+    this.finishBannerEl = banner;
+  }
+
   private handleStageTap(clientX: number, _clientY: number): void {
+    this.readingTracker.notifyActivity();
     if (this.manga.isZoomed() || this.isCurling) return;
     if (this.currentSelection) {
       this.engine.clearSelection();
@@ -1640,6 +1713,9 @@ export class ReaderView {
 
   public close(): void {
     if (this.saveProgressTimer) clearTimeout(this.saveProgressTimer);
+    void this.readingTracker.stop();
+    this.finishBannerEl?.remove();
+    this.finishBannerEl = null;
     for (const ctrl of this.docCurlAborts.values()) ctrl.abort();
     this.docCurlAborts.clear();
     this.spreadModal?.hide();

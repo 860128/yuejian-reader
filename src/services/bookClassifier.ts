@@ -1,0 +1,404 @@
+import { BookFormat, BookRecord, ProgressBucket } from '../types/models';
+
+export const BOOK_CATEGORIES = [
+  '文学小说',
+  '历史传记',
+  '社科哲学',
+  '经管商业',
+  '心理成长',
+  '科幻悬疑',
+  '科普技术',
+  '漫画绘本',
+  'PDF资料',
+  '其他',
+] as const;
+
+export type BookCategory = (typeof BOOK_CATEGORIES)[number];
+
+interface CategoryRule {
+  category: BookCategory;
+  cjkKeywords: string[];
+  asciiKeywords: string[];
+}
+
+const CATEGORY_RULES: CategoryRule[] = [
+  {
+    category: '漫画绘本',
+    cjkKeywords: ['漫画', '绘本', '画册', '连环画', '四格', '插画集', '同人志'],
+    asciiKeywords: ['manga', 'comic', 'comics', 'graphic novel', 'webtoon', 'artbook'],
+  },
+  {
+    category: '科幻悬疑',
+    cjkKeywords: [
+      '科幻',
+      '三体',
+      '阿西莫夫',
+      '洛夫克拉夫特',
+      '克苏鲁',
+      '推理',
+      '悬疑',
+      '侦探',
+      '东野圭吾',
+      '怪谈',
+      '惊悚',
+      '犯罪',
+      '奇幻',
+      '赛博朋克',
+      '反乌托邦',
+      '刘慈欣',
+      '阿加莎',
+      '福尔摩斯',
+      '星际',
+      '太空歌剧',
+    ],
+    asciiKeywords: [
+      'sci-fi',
+      'science fiction',
+      'mystery',
+      'thriller',
+      'detective',
+      'suspense',
+      'cyberpunk',
+      'lovecraft',
+      'cthulhu',
+      'horror',
+      'crime',
+      'fantasy',
+    ],
+  },
+  {
+    category: '科普技术',
+    cjkKeywords: [
+      '编程',
+      '算法',
+      '人工智能',
+      '机器学习',
+      '深度学习',
+      '物理',
+      '数学',
+      '科普',
+      '计算机',
+      '软件工程',
+      '架构',
+      '数据库',
+      '前端',
+      '后端',
+      '操作系统',
+      '量子',
+      '天文',
+      '生物',
+      '化学',
+      '图灵',
+      '机械工业',
+      '电子工业',
+      '人民邮电',
+      '程序设计',
+      '指南',
+      '排版',
+      '手册',
+      '教程',
+      '阅见',
+    ],
+    asciiKeywords: [
+      'javascript',
+      'typescript',
+      'python',
+      'java',
+      'golang',
+      'rust',
+      'linux',
+      'programming',
+      'algorithm',
+      'algorithms',
+      'artificial intelligence',
+      'machine learning',
+      'deep learning',
+      'physics',
+      'mathematics',
+      'computer science',
+      'software',
+      'engineering',
+      'science',
+    ],
+  },
+  {
+    category: '历史传记',
+    cjkKeywords: [
+      '历史',
+      '传记',
+      '史记',
+      '明朝',
+      '秦汉',
+      '唐朝',
+      '宋朝',
+      '清朝',
+      '三国',
+      '二战',
+      '人物',
+      '回忆录',
+      '自传',
+      '评传',
+      '资治通鉴',
+      '二十四史',
+      '世界史',
+      '中国史',
+      '近代史',
+      '帝国',
+      '王朝',
+      '战史',
+    ],
+    asciiKeywords: ['history', 'historical', 'biography', 'autobiography', 'memoir', 'chronicle', 'world war'],
+  },
+  {
+    category: '社科哲学',
+    cjkKeywords: [
+      '哲学',
+      '社会学',
+      '政治',
+      '法律',
+      '人类简史',
+      '乌托邦',
+      '思想',
+      '伦理',
+      '逻辑学',
+      '美学',
+      '宗教',
+      '文明',
+      '人类学',
+      '宪政',
+      '法学',
+      '尼采',
+      '康德',
+      '柏拉图',
+      '亚里士多德',
+      '马克思',
+      '福柯',
+      '罗素',
+      '萨特',
+      '叔本华',
+      '黑格尔',
+    ],
+    asciiKeywords: [
+      'philosophy',
+      'sociology',
+      'politics',
+      'political',
+      'ethics',
+      'anthropology',
+      'jurisprudence',
+      'law',
+    ],
+  },
+  {
+    category: '经管商业',
+    cjkKeywords: [
+      '经济',
+      '金融',
+      '管理',
+      '商业',
+      '投资',
+      '创业',
+      '营销',
+      '财务',
+      '会计',
+      '股票',
+      '基金',
+      '货币',
+      '银行',
+      '战略',
+      '领导力',
+      '职场',
+      '商学院',
+      '德鲁克',
+      '巴菲特',
+      '财富',
+    ],
+    asciiKeywords: [
+      'economics',
+      'economy',
+      'finance',
+      'financial',
+      'management',
+      'business',
+      'investing',
+      'investment',
+      'marketing',
+      'startup',
+      'entrepreneur',
+      'leadership',
+    ],
+  },
+  {
+    category: '心理成长',
+    cjkKeywords: [
+      '心理',
+      '情绪',
+      '冥想',
+      '原生家庭',
+      '沟通',
+      '认知',
+      '治愈',
+      '焦虑',
+      '抑郁',
+      '性格',
+      '习惯',
+      '自律',
+      '成长',
+      '亲密关系',
+      '荣格',
+      '弗洛伊德',
+      '阿德勒',
+      '非暴力沟通',
+      '心流',
+    ],
+    asciiKeywords: [
+      'psychology',
+      'mindfulness',
+      'meditation',
+      'self-help',
+      'habit',
+      'habits',
+      'cognitive',
+      'emotional',
+      'therapy',
+    ],
+  },
+  {
+    category: '文学小说',
+    cjkKeywords: [
+      '小说',
+      '文学',
+      '诗集',
+      '散文',
+      '红玫瑰',
+      '莫言',
+      '余华',
+      '村上春树',
+      '老舍',
+      '卡夫卡',
+      '陀思妥耶夫斯基',
+      '马尔克斯',
+      '小说集',
+      '鲁迅',
+      '张爱玲',
+      '钱钟书',
+      '沈从文',
+      '王小波',
+      '史铁生',
+      '加缪',
+      '海明威',
+      '博尔赫斯',
+      '托尔斯泰',
+      '夏目漱石',
+      '太宰治',
+      '芥川龙之介',
+      '随笔',
+      '诗歌',
+      '戏剧',
+      '短篇集',
+    ],
+    asciiKeywords: ['literature', 'fiction', 'novel', 'poetry', 'poems', 'essay', 'essays', 'classic', 'stories'],
+  },
+];
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesRule(corpus: string, rule: CategoryRule): boolean {
+  for (const kw of rule.cjkKeywords) {
+    if (corpus.includes(kw)) return true;
+  }
+  for (const kw of rule.asciiKeywords) {
+    const pattern = new RegExp(`(^|[^a-z0-9])${escapeRegExp(kw)}([^a-z0-9]|$)`, 'i');
+    if (pattern.test(corpus)) return true;
+  }
+  return false;
+}
+
+export function classifyBook(info: {
+  title: string;
+  author?: string;
+  publisher?: string;
+  subject?: string;
+  description?: string;
+  format?: BookFormat;
+  isMangaMode?: boolean;
+}): string {
+  if (info.isMangaMode || info.format === 'cbz') {
+    return '漫画绘本';
+  }
+
+  const corpus = [info.title, info.author, info.publisher, info.subject, info.description]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .join(' ')
+    .toLowerCase();
+
+  if (corpus) {
+    for (const rule of CATEGORY_RULES) {
+      if (matchesRule(corpus, rule)) {
+        return rule.category;
+      }
+    }
+  }
+
+  if (info.format === 'pdf') {
+    return 'PDF资料';
+  }
+  return '其他';
+}
+
+export function estimateWordCount(opts: {
+  format: BookFormat;
+  fileSize: number;
+  totalSectionBytes?: number;
+  exactTextLength?: number;
+}): number {
+  if (typeof opts.exactTextLength === 'number' && Number.isFinite(opts.exactTextLength) && opts.exactTextLength >= 0) {
+    return Math.round(opts.exactTextLength);
+  }
+
+  if (opts.format === 'cbz') {
+    return 0;
+  }
+
+  if (typeof opts.totalSectionBytes === 'number' && Number.isFinite(opts.totalSectionBytes) && opts.totalSectionBytes > 0) {
+    return Math.round(opts.totalSectionBytes * 0.28);
+  }
+
+  const size = Math.max(0, opts.fileSize || 0);
+  switch (opts.format) {
+    case 'txt':
+      return Math.round(size * 0.42);
+    case 'pdf':
+      return Math.round(Math.min(size, 50_000_000) * 0.04);
+    case 'epub':
+    case 'mobi':
+    case 'azw3':
+    case 'fb2':
+    default:
+      return Math.round(size * 0.35);
+  }
+}
+
+export function formatWordCount(count?: number): string {
+  if (!count || count <= 0) return '';
+  if (count >= 10000) {
+    return `${(count / 10000).toFixed(1)}万字`;
+  }
+  return `${Math.round(count)}字`;
+}
+
+export function getProgressBucket(book: BookRecord): ProgressBucket {
+  const progress = book.progress ?? 0;
+  if (book.isFinished || progress >= 0.98) {
+    return 'finished';
+  }
+  if (progress >= 0.15) {
+    return 'reading';
+  }
+  if (progress > 0) {
+    return 'started';
+  }
+  return 'unread';
+}

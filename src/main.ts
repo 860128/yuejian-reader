@@ -3,12 +3,10 @@ import { App as CapApp } from '@capacitor/app';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import type { BookRecord, BookUploadedEvent } from './types/models';
 import {
+  backfillBooksV2Metadata,
   deleteBook,
-  getAllAnnotations,
-  getAllBooks,
   getBook,
   getReaderSettings,
-  saveReaderSettings,
 } from './services/db';
 import { ingestBookFile, detectFormat } from './services/bookIngest';
 import { seedSampleBooksIfNeeded } from './services/sampleBooks';
@@ -24,6 +22,8 @@ import { BookshelfView } from './ui/BookshelfView';
 import { NotesHubView } from './ui/NotesHubView';
 import { WifiTransferModal } from './ui/WifiTransferModal';
 import { GlobalSearchModal } from './ui/GlobalSearchModal';
+import { ProfileView } from './ui/ProfileView';
+import { ReadingStatsView } from './ui/ReadingStatsView';
 import { ReaderView } from './ui/ReaderView';
 
 type ActiveTab = 'shelf' | 'notes' | 'stats';
@@ -37,6 +37,8 @@ class YueJianApp {
   private activeTab: ActiveTab = 'shelf';
   private bookshelfView: BookshelfView | null = null;
   private notesHubView: NotesHubView | null = null;
+  private profileView: ProfileView | null = null;
+  private activeStatsView: ReadingStatsView | null = null;
   private activeReader: ReaderView | null = null;
   private activeWifiModal: WifiTransferModal | null = null;
   private activeSearchModal: GlobalSearchModal | null = null;
@@ -55,6 +57,7 @@ class YueJianApp {
     }
 
     await seedSampleBooksIfNeeded();
+    await backfillBooksV2Metadata();
     await this.syncAppTheme();
     await this.recoverPendingWifiUploads();
     this.bindBottomNav();
@@ -137,16 +140,18 @@ class YueJianApp {
     });
 
     if (tab === 'shelf') {
-      this.bookshelfView = new BookshelfView(this.mainEl, {
-        onOpenBook: (book) => this.openBook(book),
-        onImportLocal: () => void this.handleImportLocal(),
-        onOpenWifi: () => this.openWifiModal(),
-        onOpenGlobalSearch: (q) => this.openGlobalSearch(q),
-        onDeleteBook: async (book) => {
-          await deleteBook(book.id);
-          await deleteNativeBookFile(book.nativePath);
-        },
-      });
+      if (!this.bookshelfView) {
+        this.bookshelfView = new BookshelfView(this.mainEl, {
+          onOpenBook: (book) => this.openBook(book),
+          onImportLocal: () => void this.handleImportLocal(),
+          onOpenWifi: () => this.openWifiModal(),
+          onOpenGlobalSearch: (q) => this.openGlobalSearch(q),
+          onDeleteBook: async (book) => {
+            await deleteBook(book.id);
+            await deleteNativeBookFile(book.nativePath);
+          },
+        });
+      }
       await this.bookshelfView.mount();
     } else if (tab === 'notes') {
       this.notesHubView = new NotesHubView(this.mainEl, {
@@ -159,8 +164,64 @@ class YueJianApp {
       });
       await this.notesHubView.mount();
     } else {
-      await this.renderStatsTab();
+      this.profileView = new ProfileView(this.mainEl, {
+        onOpenReadingStats: () => this.openReadingStats(),
+        onOpenReadingBooks: () => {
+          void this.jumpToBookshelfFilter('progress', 'reading-active', '在读书籍');
+        },
+        onOpenFinishedBooks: () => {
+          void this.jumpToBookshelfFilter('progress', 'finished', '已读完');
+        },
+        onOpenNotes: () => {
+          void this.switchTab('notes');
+        },
+        onOpenShelves: () => {
+          void this.switchTab('shelf');
+        },
+        onOpenWifi: () => this.openWifiModal(),
+        onThemeChanged: () => {
+          void this.syncAppTheme();
+        },
+        onDataImported: () => {
+          void this.profileView?.refreshAndRender();
+        },
+      });
+      await this.profileView.mount();
     }
+  }
+
+  private async jumpToBookshelfFilter(
+    type: 'progress' | 'category' | 'shelf',
+    id: string,
+    title: string
+  ): Promise<void> {
+    await this.switchTab('shelf');
+    await this.bookshelfView?.openSubFilter(type, id, title);
+  }
+
+  private openReadingStats(): void {
+    if (this.activeStatsView?.isOpen()) return;
+    this.activeStatsView = new ReadingStatsView(this.modalHostEl, {
+      onClose: () => {
+        this.activeStatsView = null;
+      },
+      onOpenBook: (book) => {
+        this.activeStatsView?.close();
+        this.activeStatsView = null;
+        this.openBook(book);
+      },
+      onOpenNotes: () => {
+        this.activeStatsView?.close();
+        this.activeStatsView = null;
+        void this.switchTab('notes');
+      },
+      onOpenFinished: () => {
+        this.activeStatsView?.close();
+        this.activeStatsView = null;
+        void this.jumpToBookshelfFilter('progress', 'finished', '已读完');
+      },
+    });
+    void this.activeStatsView.mount();
   }
 
   private async handleImportLocal(): Promise<void> {
@@ -222,6 +283,8 @@ class YueJianApp {
         this.activeWifiModal = null;
         if (this.activeTab === 'shelf') {
           void this.bookshelfView?.refreshData().then(() => this.bookshelfView?.render());
+        } else if (this.activeTab === 'stats') {
+          void this.profileView?.refreshAndRender();
         }
       },
     });
@@ -266,6 +329,8 @@ class YueJianApp {
           } else if (this.activeTab === 'notes') {
             await this.notesHubView?.refreshData();
             this.notesHubView?.render();
+          } else {
+            await this.profileView?.refreshAndRender();
           }
         },
       },
@@ -274,50 +339,14 @@ class YueJianApp {
     void this.activeReader.mount();
   }
 
-  private async renderStatsTab(): Promise<void> {
-    const [books, anns, settings] = await Promise.all([
-      getAllBooks(),
-      getAllAnnotations(),
-      getReaderSettings(),
-    ]);
-    const totalThoughts = anns.reduce((s, a) => s + (a.thoughts?.length || 0), 0);
-    const totalMb = (books.reduce((s, b) => s + (b.fileSize || 0), 0) / 1024 / 1024).toFixed(1);
-
-    this.mainEl.innerHTML = `
-      <div style="padding:20px; padding-bottom:84px; display:flex; flex-direction:column; gap:16px;">
-        <div style="font-size:20px; font-weight:700;">我的书房</div>
-        <div style="background:var(--yj-card-bg); border:1px solid var(--yj-border); border-radius:16px; padding:20px; display:grid; grid-template-columns:repeat(3,1fr); text-align:center; gap:10px;">
-          <div><div style="font-size:22px;font-weight:700;color:var(--yj-primary);">${books.length}</div><div style="font-size:12px;color:var(--yj-text-secondary);">本地藏书</div></div>
-          <div><div style="font-size:22px;font-weight:700;color:var(--yj-accent);">${totalThoughts}</div><div style="font-size:12px;color:var(--yj-text-secondary);">本章说想法</div></div>
-          <div><div style="font-size:22px;font-weight:700;">${totalMb} MB</div><div style="font-size:12px;color:var(--yj-text-secondary);">书库占用</div></div>
-        </div>
-        <div style="background:var(--yj-card-bg); border:1px solid var(--yj-border); border-radius:14px; padding:16px; display:flex; justify-content:space-between; align-items:center;">
-          <div>
-            <div style="font-weight:600;">应用深色外观</div>
-            <div style="font-size:12px; color:var(--yj-text-secondary);">同步切换书架与阅读器夜间主题</div>
-          </div>
-          <input id="yj-app-dark-toggle" type="checkbox" ${settings.theme === 'dark' ? 'checked' : ''} style="width:20px;height:20px;accent-color:var(--yj-primary);" />
-        </div>
-        <div style="background:var(--yj-card-bg); border:1px solid var(--yj-border); border-radius:14px; padding:16px; font-size:13px; color:var(--yj-text-secondary); line-height:1.7;">
-          <div style="font-weight:700; color:var(--yj-text-primary); margin-bottom:6px;">关于 阅见 (YueJian) v1.0.0</div>
-          • 100% 离线本地化书库，彻底告别 500 本书架容量上限<br/>
-          • 支持格式：EPUB、PDF、MOBI、AZW3、FB2、CBZ 漫画、TXT（自动识别 UTF-8 / GB18030 编码）<br/>
-          • 同 WiFi 局域网拖曳传书 + 微信读书划线 + 起点式「本章说」段评 + 日漫模式
-        </div>
-      </div>
-    `;
-
-    this.mainEl.querySelector('#yj-app-dark-toggle')?.addEventListener('change', async (e) => {
-      const dark = (e.target as HTMLInputElement).checked;
-      settings.theme = dark ? 'dark' : 'light';
-      await saveReaderSettings(settings);
-      await this.syncAppTheme();
-    });
-  }
-
   private bindAndroidBackButton(): void {
     if (!isNativeAndroid()) return;
     void CapApp.addListener('backButton', () => {
+      if (this.activeStatsView?.isOpen()) {
+        this.activeStatsView.close();
+        this.activeStatsView = null;
+        return;
+      }
       if (this.activeSearchModal) {
         this.activeSearchModal.hide();
         return;
@@ -330,6 +359,9 @@ class YueJianApp {
         if (!this.activeReader.hasOpenOverlay()) {
           this.activeReader.close();
         }
+        return;
+      }
+      if (this.activeTab === 'shelf' && this.bookshelfView?.handleBack()) {
         return;
       }
       if (this.activeTab !== 'shelf') {
