@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://localhost http://localhost:* http://127.0.0.1:* blob: data: capacitor:; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' blob:; img-src 'self' blob: data: https: http:; font-src 'self' blob: data:; connect-src 'self' https://localhost http://localhost:* http://127.0.0.1:* ws://localhost:* blob: data:; frame-src 'self' blob: data:;" />
+  <title>阅见 · 离线版微信读书</title>
+</head>
+<body>
+  <div id="app-main"></div>
+
+  <nav id="app-nav" class="yj-bottom-nav">
+    <button class="yj-nav-item active" data-nav="shelf">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+      <span>书架</span>
+    </button>
+    <button class="yj-nav-item" data-nav="wifi">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+      <span>WiFi传书</span>
+    </button>
+    <button class="yj-nav-item" data-nav="notes">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      <span>笔记</span>
+    </button>
+    <button class="yj-nav-item" data-nav="stats">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+      <span>我的</span>
+    </button>
+  </nav>
+
+  <div id="app-modal-host"></div>
+  <div id="app-reader-host"></div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

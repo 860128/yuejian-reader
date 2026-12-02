@@ -1,0 +1,1669 @@
+import type {
+  AnnotationItem,
+  BookRecord,
+  HighlightColor,
+  HighlightStyle,
+  ReaderSettings,
+  ThoughtReply,
+} from '../types/models';
+import {
+  deleteAnnotation,
+  getAnnotationsByBook,
+  getBookBlob,
+  getReaderSettings,
+  saveAnnotation,
+  saveBook,
+  saveReaderSettings,
+} from '../services/db';
+import { loadBookFile } from '../services/nativeBridge';
+import { FoliateEngine, RelocateInfo, SelectionInfo, TocItem } from '../reader/FoliateEngine';
+import { BookSearchHit } from '../services/globalSearch';
+import { QidianOverlay } from '../reader/QidianOverlay';
+import { MangaController } from '../reader/MangaController';
+import { FoliateBookLike, MangaScrollView } from '../reader/MangaScrollView';
+import { MangaSpreadModal } from '../reader/MangaSpreadModal';
+import { CurlPaperTheme, PageCurlEngine } from '../reader/PageCurlEngine';
+
+const HIGHLIGHT_HEX: Record<Exclude<HighlightColor, 'none'>, string> = {
+  yellow: '#facc15',
+  green: '#4ade80',
+  blue: '#60a5fa',
+  pink: '#f472b6',
+  purple: '#c084fc',
+};
+
+export interface ReaderViewCallbacks {
+  onExit: () => void;
+  onBookUpdated?: (book: BookRecord) => void;
+}
+
+export class ReaderView {
+  private host: HTMLElement;
+  private book: BookRecord;
+  private callbacks: ReaderViewCallbacks;
+
+  private settings!: ReaderSettings;
+  private annotations: AnnotationItem[] = [];
+  private engine: FoliateEngine;
+  private qidian: QidianOverlay;
+  private manga: MangaController;
+  private pageCurl: PageCurlEngine;
+  private mangaScroll: MangaScrollView | null = null;
+  private mangaScrollHostEl: HTMLDivElement | null = null;
+
+  private shellEl!: HTMLDivElement;
+  private stageEl!: HTMLDivElement;
+  private viewportEl!: HTMLDivElement;
+  private topHudEl!: HTMLDivElement;
+  private bottomHudEl!: HTMLDivElement;
+  private statusStripEl!: HTMLDivElement;
+  private selectionPillEl: HTMLDivElement | null = null;
+  private pageCommentFabEl: HTMLButtonElement | null = null;
+  private spreadFabEl: HTMLButtonElement | null = null;
+  private zoomResetFabEl: HTMLButtonElement | null = null;
+  private spreadModal: MangaSpreadModal | null = null;
+  private sheetBackdropEl: HTMLDivElement | null = null;
+  private searchStepperEl: HTMLDivElement | null = null;
+  private activeSearchQuery = '';
+  private activeSearchMatches: BookSearchHit[] = [];
+  private activeSearchIndex = 0;
+
+  private hudVisible = false;
+  private isCurling = false;
+  private docCurlAborts = new Map<Document, AbortController>();
+  private currentRelocate: RelocateInfo = {
+    fraction: 0,
+    cfi: '',
+    index: 0,
+    chapterTitle: '',
+  };
+  private currentSelection: SelectionInfo | null = null;
+  private touchSwipeStart: { x: number; y: number; t: number } | null = null;
+  private saveProgressTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(
+    host: HTMLElement,
+    book: BookRecord,
+    callbacks: ReaderViewCallbacks,
+    private initialJump?: { cfi?: string; sectionIndex?: number; searchQuery?: string }
+  ) {
+    this.host = host;
+    this.book = { ...book };
+    this.callbacks = callbacks;
+    this.engine = new FoliateEngine({
+      onRelocate: (info) => this.handleRelocate(info),
+      onSelection: (sel) => this.handleSelection(sel),
+      onDocLoad: (doc) => this.handleDocLoad(doc),
+      onTapStage: (x, y) => this.handleStageTap(x, y),
+    });
+    this.qidian = new QidianOverlay(this.engine, {
+      onSelectAnnotation: (ann) => this.openCommentDrawer(ann),
+      onBadgeClick: (ann) => this.openCommentDrawer(ann),
+      onOpenParagraphComment: (cfi, sectionIndex, text) =>
+        this.openOrCreateParagraphComment(cfi, sectionIndex, text),
+    });
+    this.manga = new MangaController({
+      isMangaMode: Boolean(book.isMangaMode),
+      mangaRtl: Boolean(book.mangaRtl),
+      mangaBleed: Boolean(book.mangaBleed),
+    });
+    this.pageCurl = new PageCurlEngine();
+  }
+
+  public async mount(): Promise<void> {
+    this.settings = await getReaderSettings();
+    this.annotations = await getAnnotationsByBook(this.book.id);
+
+    this.buildShell();
+    this.applyAppThemeToShell();
+
+    await this.engine.mount(this.viewportEl);
+    this.pageCurl.mount(this.stageEl);
+    this.qidian.mount(this.stageEl);
+    this.qidian.setTheme(this.settings.theme);
+    this.qidian.setShowBadges(this.settings.showQidianBadges);
+    this.qidian.setTapParagraphToComment(this.settings.tapParagraphToComment);
+    this.qidian.setAnnotations(this.annotations);
+
+    this.manga.attachTouchZoom(this.stageEl, this.viewportEl, (scale) => {
+      this.updateZoomFab(scale);
+    });
+
+    try {
+      const blob = await getBookBlob(this.book.id);
+      const file = await loadBookFile(this.book, blob);
+      await this.engine.openFile(file, this.book, this.settings);
+
+      this.qidian.reconnectView();
+      this.manga.setView(this.engine.view);
+      if (this.book.isMangaMode) {
+        this.manga.setConfig({
+          isMangaMode: true,
+          mangaRtl: Boolean(this.book.mangaRtl),
+          mangaBleed: Boolean(this.book.mangaBleed),
+        });
+      }
+
+      if (this.initialJump?.cfi) {
+        await this.engine.goTo(this.initialJump.cfi);
+      } else if (typeof this.initialJump?.sectionIndex === 'number') {
+        await this.engine.goTo(this.initialJump.sectionIndex);
+      }
+
+      if (this.book.mangaScroll) {
+        await this.enterMangaScrollMode(
+          typeof this.initialJump?.sectionIndex === 'number'
+            ? this.initialJump.sectionIndex
+            : this.currentRelocate.index
+        );
+      }
+
+      if (this.initialJump?.searchQuery) {
+        const q = this.initialJump.searchQuery;
+        const matches = await this.engine.searchFast(q);
+        if (matches.length > 0) {
+          let matchIdx = matches.findIndex(
+            (m) =>
+              (this.initialJump?.cfi && m.cfi === this.initialJump.cfi) ||
+              (typeof this.initialJump?.sectionIndex === 'number' &&
+                m.sectionIndex === this.initialJump.sectionIndex)
+          );
+          if (matchIdx < 0) matchIdx = 0;
+          this.activateSearchStepper(q, matches, matchIdx);
+        }
+      }
+
+      this.qidian.setAnnotations(this.annotations);
+      this.updateFixedPageFab();
+    } catch (e) {
+      this.viewportEl.innerHTML = `<div style="padding:40px 24px; text-align:center; color:var(--yj-text-secondary);">
+        <div style="font-size:28px; margin-bottom:10px;">⚠️</div>
+        <div style="font-weight:700; margin-bottom:6px;">无法打开本书</div>
+        <div style="font-size:13px;">${(e as Error).message || '文件格式不受支持或已损坏'}</div>
+        <button id="yj-err-back" class="yj-pill-btn-primary" style="margin-top:16px;">返回书架</button>
+      </div>`;
+      this.viewportEl.querySelector('#yj-err-back')?.addEventListener('click', () => this.close());
+    }
+  }
+
+  private buildShell(): void {
+    this.host.innerHTML = '';
+    this.shellEl = document.createElement('div');
+    this.shellEl.className = 'yj-reader-shell';
+
+    this.topHudEl = document.createElement('div');
+    this.topHudEl.className = 'yj-hud-top hidden';
+    this.topHudEl.innerHTML = `
+      <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
+        <button id="yj-rd-back" class="yj-icon-btn">← 返回</button>
+        <div style="font-weight:700; font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(this.book.title)}</div>
+      </div>
+      <div style="display:flex; align-items:center; gap:6px;">
+        <button id="yj-rd-search" class="yj-icon-btn" title="书内搜索">🔍</button>
+        <button id="yj-rd-para-mode" class="yj-icon-btn ${this.settings.tapParagraphToComment ? 'active' : ''}" title="点按段落写段评">段评</button>
+      </div>
+    `;
+
+    this.stageEl = document.createElement('div');
+    this.stageEl.className = 'yj-reader-stage';
+
+    this.viewportEl = document.createElement('div');
+    this.viewportEl.className = 'yj-reader-viewport';
+    this.stageEl.appendChild(this.viewportEl);
+
+    this.statusStripEl = document.createElement('div');
+    this.statusStripEl.className = 'yj-reader-status-strip';
+    this.statusStripEl.innerHTML = `<span id="yj-st-chapter">${escapeHtml(this.book.title)}</span><span id="yj-st-pct">0%</span>`;
+    this.stageEl.appendChild(this.statusStripEl);
+
+    this.bottomHudEl = document.createElement('div');
+    this.bottomHudEl.className = 'yj-hud-bottom hidden';
+    this.bottomHudEl.innerHTML = `
+      <div style="display:flex; align-items:center; gap:10px; padding:0 6px;">
+        <button id="yj-rd-prev-sec" class="yj-small-btn">上一章</button>
+        <input id="yj-rd-progress-slider" type="range" min="0" max="1000" value="0" style="flex:1; accent-color:var(--yj-primary);" />
+        <button id="yj-rd-next-sec" class="yj-small-btn">下一章</button>
+      </div>
+      <div class="yj-hud-actions">
+        <button id="yj-rd-toc" class="yj-hud-btn"><span>📑</span><span>目录·笔记</span></button>
+        <button id="yj-rd-manga" class="yj-hud-btn ${this.book.isMangaMode ? 'active' : ''}"><span>🖼️</span><span>漫画·版式</span></button>
+        <button id="yj-rd-theme-toggle" class="yj-hud-btn"><span>${this.settings.theme === 'dark' ? '☀️' : '🌙'}</span><span>${this.settings.theme === 'dark' ? '日间' : '夜间'}</span></button>
+        <button id="yj-rd-settings" class="yj-hud-btn"><span>Aa</span><span>排版设置</span></button>
+      </div>
+    `;
+
+    this.shellEl.appendChild(this.topHudEl);
+    this.shellEl.appendChild(this.stageEl);
+    this.shellEl.appendChild(this.bottomHudEl);
+    this.host.appendChild(this.shellEl);
+
+    // Attach stage touch drag / interactive 3D page-curl & non-curl swipe fallback
+    this.bindStageTouchGestures();
+
+    // HUD buttons
+    this.topHudEl.querySelector('#yj-rd-back')?.addEventListener('click', () => this.close());
+    this.topHudEl.querySelector('#yj-rd-search')?.addEventListener('click', () => this.openSearchSheet());
+    this.topHudEl.querySelector('#yj-rd-para-mode')?.addEventListener('click', async (e) => {
+      this.settings.tapParagraphToComment = !this.settings.tapParagraphToComment;
+      (e.currentTarget as HTMLElement).classList.toggle('active', this.settings.tapParagraphToComment);
+      this.qidian.setTapParagraphToComment(this.settings.tapParagraphToComment);
+      await saveReaderSettings(this.settings);
+    });
+
+    const slider = this.bottomHudEl.querySelector('#yj-rd-progress-slider') as HTMLInputElement;
+    slider?.addEventListener('change', () => {
+      const frac = Number(slider.value) / 1000;
+      if (this.mangaScroll) {
+        this.mangaScroll.goToFraction(frac);
+      } else {
+        void this.engine.goToFraction(frac);
+      }
+    });
+
+    this.bottomHudEl.querySelector('#yj-rd-prev-sec')?.addEventListener('click', () => {
+      const target = Math.max(0, this.currentRelocate.index - 1);
+      if (this.mangaScroll) {
+        this.mangaScroll.goTo(target);
+      } else {
+        void this.engine.goTo(target);
+      }
+    });
+    this.bottomHudEl.querySelector('#yj-rd-next-sec')?.addEventListener('click', () => {
+      const max = Math.max(0, this.engine.getSectionCount() - 1);
+      const target = Math.min(max, this.currentRelocate.index + 1);
+      if (this.mangaScroll) {
+        this.mangaScroll.goTo(target);
+      } else {
+        void this.engine.goTo(target);
+      }
+    });
+
+    this.bottomHudEl.querySelector('#yj-rd-toc')?.addEventListener('click', () => this.openTocNotesSheet('toc'));
+    this.bottomHudEl.querySelector('#yj-rd-manga')?.addEventListener('click', () => this.openMangaSheet());
+    this.bottomHudEl.querySelector('#yj-rd-settings')?.addEventListener('click', () => this.openSettingsSheet());
+    this.bottomHudEl.querySelector('#yj-rd-theme-toggle')?.addEventListener('click', async () => {
+      this.settings.theme = this.settings.theme === 'dark' ? 'light' : 'dark';
+      await this.applyAndPersistSettings();
+      const btn = this.bottomHudEl.querySelector('#yj-rd-theme-toggle');
+      if (btn) {
+        btn.innerHTML = `<span>${this.settings.theme === 'dark' ? '☀️' : '🌙'}</span><span>${this.settings.theme === 'dark' ? '日间' : '夜间'}</span>`;
+      }
+    });
+  }
+
+  private applyAppThemeToShell(): void {
+    const bgMap: Record<ReaderSettings['theme'], string> = {
+      light: '#ffffff',
+      sepia: '#f4ecd8',
+      mist: '#e3ece6',
+      dark: '#141416',
+    };
+    const fgMap: Record<ReaderSettings['theme'], string> = {
+      light: '#1c1c1e',
+      sepia: '#3b2e1e',
+      mist: '#243028',
+      dark: '#d4d4d8',
+    };
+    const isBleed = Boolean(this.book.isMangaMode && this.book.mangaBleed);
+    this.shellEl.style.background = isBleed ? '#0d0d0f' : bgMap[this.settings.theme];
+    this.shellEl.style.color = isBleed ? '#e4e4e7' : fgMap[this.settings.theme];
+  }
+
+  private handleDocLoad(doc: Document): void {
+    this.manga.attachDocument(doc);
+    this.pageCurl.precacheDocumentSvg(doc);
+    this.attachCurlTouchToDoc(doc);
+    if (this.book.isMangaMode && this.book.mangaBleed) {
+      this.manga.applyBleedCss(doc);
+    }
+  }
+
+  private handleRelocate(info: RelocateInfo): void {
+    this.currentRelocate = info;
+    const pct = Math.round((info.fraction || 0) * 100);
+    const chEl = this.statusStripEl.querySelector('#yj-st-chapter');
+    const pctEl = this.statusStripEl.querySelector('#yj-st-pct');
+    if (chEl) chEl.textContent = info.chapterTitle || this.book.title;
+    if (pctEl) pctEl.textContent = `${pct}%`;
+
+    const slider = this.bottomHudEl.querySelector('#yj-rd-progress-slider') as HTMLInputElement | null;
+    if (slider) slider.value = String(Math.round((info.fraction || 0) * 1000));
+
+    this.updateFixedPageFab();
+
+    if (this.saveProgressTimer) clearTimeout(this.saveProgressTimer);
+    this.saveProgressTimer = setTimeout(() => {
+      this.book.progress = info.fraction || 0;
+      this.book.lastLocation = info.cfi || String(info.fraction || 0);
+      this.book.lastReadAt = Date.now();
+      void saveBook(this.book).then(() => this.callbacks.onBookUpdated?.(this.book));
+    }, 350);
+  }
+
+  private handleStageTap(clientX: number, _clientY: number): void {
+    if (this.manga.isZoomed() || this.isCurling) return;
+    if (this.currentSelection) {
+      this.engine.clearSelection();
+      this.hideSelectionPill();
+      return;
+    }
+
+    const w = this.stageEl.clientWidth || window.innerWidth;
+    const ratio = clientX / Math.max(1, w);
+
+    if (this.settings.flow === 'paginated' && !this.mangaScroll) {
+      const rtl = Boolean(this.book.isMangaMode && this.book.mangaRtl);
+      if (ratio < 0.28) {
+        if (this.hudVisible) this.toggleHud(false);
+        void this.turnPageWithAnimation(rtl ? 'next' : 'prev');
+        return;
+      }
+      if (ratio > 0.72) {
+        if (this.hudVisible) this.toggleHud(false);
+        void this.turnPageWithAnimation(rtl ? 'prev' : 'next');
+        return;
+      }
+    }
+
+    this.toggleHud(!this.hudVisible);
+  }
+
+  private getThemeColorsForCurl(): { bg: string; fg: string; paperTheme: CurlPaperTheme } {
+    const isBleed = Boolean(this.book.isMangaMode && this.book.mangaBleed);
+    if (isBleed) {
+      return { bg: '#0d0d0f', fg: '#e4e4e7', paperTheme: 'bleed' };
+    }
+    const map: Record<ReaderSettings['theme'], { bg: string; fg: string }> = {
+      light: { bg: '#ffffff', fg: '#1c1c1e' },
+      sepia: { bg: '#f4ecd8', fg: '#3b2e1e' },
+      mist: { bg: '#e3ece6', fg: '#243028' },
+      dark: { bg: '#141416', fg: '#d4d4d8' },
+    };
+    const colors = map[this.settings.theme] ?? map.light;
+    return { ...colors, paperTheme: this.settings.theme };
+  }
+
+  private captureSnapshotForCurl(): HTMLCanvasElement {
+    const active = this.engine.getActiveDocument();
+    const { bg, fg } = this.getThemeColorsForCurl();
+    const isFixedLayout = this.engine.isFixedLayout();
+    const iframeOffset = active
+      ? this.engine.getIframeOffset(active.doc, active.index)
+      : { left: 0, top: 0, scaleX: 1, scaleY: 1 };
+    const pct = Math.round((this.currentRelocate.fraction || 0) * 100);
+    return this.pageCurl.captureCurrentPage(active?.doc ?? null, this.stageEl, {
+      bg,
+      fg,
+      isFixedLayout,
+      iframeOffset,
+      chapterTitle: this.currentRelocate.chapterTitle || this.book.title,
+      progressText: `${pct}%`,
+    });
+  }
+
+  private async turnPageWithAnimation(logicalDir: 'next' | 'prev'): Promise<void> {
+    if (this.mangaScroll) {
+      if (logicalDir === 'next') this.mangaScroll.scrollNext();
+      else this.mangaScroll.scrollPrev();
+      return;
+    }
+
+    if (this.settings.flow !== 'paginated' || this.settings.pageTurnMode !== 'curl') {
+      if (logicalDir === 'next') await this.engine.next();
+      else await this.engine.prev();
+      return;
+    }
+
+    if (this.isCurling) return;
+    this.isCurling = true;
+
+    try {
+      const frontCanvas = this.captureSnapshotForCurl();
+      const rtl = Boolean(this.book.isMangaMode && this.book.mangaRtl);
+      const visualDir: 'next' | 'prev' = rtl
+        ? logicalDir === 'next'
+          ? 'prev'
+          : 'next'
+        : logicalDir;
+      const { paperTheme } = this.getThemeColorsForCurl();
+
+      // Immediately show initial curl frame BEFORE waiting on async chapter/page load so there is zero blank frame
+      const stageRect = this.stageEl.getBoundingClientRect();
+      const W = stageRect.width || this.stageEl.clientWidth || window.innerWidth;
+      const H = stageRect.height || this.stageEl.clientHeight || window.innerHeight;
+      this.pageCurl.renderCurlFrame(
+        frontCanvas,
+        visualDir,
+        visualDir === 'next' ? W * 0.92 : W * 0.08,
+        H * 0.78,
+        paperTheme
+      );
+
+      if (logicalDir === 'next') {
+        await this.engine.next();
+      } else {
+        await this.engine.prev();
+      }
+      await this.pageCurl.playAutoTurn(frontCanvas, visualDir, paperTheme, 340);
+    } finally {
+      this.isCurling = false;
+    }
+  }
+
+  private bindStageTouchGestures(): void {
+    this.attachCurlTouchTarget(this.stageEl, null);
+  }
+
+  private attachCurlTouchToDoc(doc: Document): void {
+    const prev = this.docCurlAborts.get(doc);
+    prev?.abort();
+    const controller = new AbortController();
+    this.docCurlAborts.set(doc, controller);
+    this.attachCurlTouchTarget(doc, doc, controller.signal);
+  }
+
+  private attachCurlTouchTarget(target: EventTarget, doc: Document | null, signal?: AbortSignal): void {
+    let startHostX = 0;
+    let startHostY = 0;
+    let startTime = 0;
+    let lastHostX = 0;
+    let lastHostY = 0;
+    let dragMode: 'none' | 'curl' | 'ignore' = 'none';
+    let dragVisualDir: 'next' | 'prev' = 'next';
+    let dragLogicalDir: 'next' | 'prev' = 'next';
+
+    const toHostCoords = (touch: Touch): { x: number; y: number } => {
+      if (!doc) return { x: touch.clientX, y: touch.clientY };
+      return this.engine.toHostPoint(doc, touch.clientX, touch.clientY);
+    };
+
+    const onTouchStart = (rawEvent: Event) => {
+      const e = rawEvent as TouchEvent;
+      if (
+        e.touches.length !== 1 ||
+        this.manga.isZoomed() ||
+        this.mangaScroll ||
+        this.isCurling ||
+        this.settings.flow !== 'paginated'
+      ) {
+        dragMode = 'ignore';
+        return;
+      }
+      const pt = toHostCoords(e.touches[0]);
+      startHostX = pt.x;
+      startHostY = pt.y;
+      lastHostX = pt.x;
+      lastHostY = pt.y;
+      startTime = Date.now();
+      dragMode = 'none';
+      this.touchSwipeStart = { x: pt.x, y: pt.y, t: startTime };
+    };
+
+    const onTouchMove = (rawEvent: Event) => {
+      const e = rawEvent as TouchEvent;
+      if (dragMode === 'ignore' || e.touches.length !== 1 || this.manga.isZoomed() || this.mangaScroll) {
+        return;
+      }
+
+      const pt = toHostCoords(e.touches[0]);
+      lastHostX = pt.x;
+      lastHostY = pt.y;
+      const dx = pt.x - startHostX;
+      const dy = pt.y - startHostY;
+
+      if (dragMode === 'none') {
+        const activeSel = doc?.getSelection()?.toString().trim() ?? '';
+        if (activeSel.length > 0 || this.currentSelection) {
+          dragMode = 'ignore';
+          return;
+        }
+        if (Math.abs(dy) > 16 && Math.abs(dy) > Math.abs(dx)) {
+          dragMode = 'ignore';
+          return;
+        }
+        if (this.settings.pageTurnMode === 'curl' && Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+          dragMode = 'curl';
+          this.isCurling = true;
+          dragVisualDir = dx < 0 ? 'next' : 'prev';
+          const rtl = Boolean(this.book.isMangaMode && this.book.mangaRtl);
+          dragLogicalDir = rtl
+            ? dragVisualDir === 'next'
+              ? 'prev'
+              : 'next'
+            : dragVisualDir;
+
+          const frontCanvas = this.captureSnapshotForCurl();
+          const { paperTheme } = this.getThemeColorsForCurl();
+          const stageRect = this.stageEl.getBoundingClientRect();
+          const relX = pt.x - stageRect.left;
+          const relY = pt.y - stageRect.top;
+
+          if (dragLogicalDir === 'next') void this.engine.next();
+          else void this.engine.prev();
+
+          this.pageCurl.beginInteractiveTurn(frontCanvas, dragVisualDir, relX, relY, paperTheme);
+          if (e.cancelable) e.preventDefault();
+          if (doc) e.stopPropagation();
+        }
+        return;
+      }
+
+      if (dragMode === 'curl') {
+        if (e.cancelable) e.preventDefault();
+        if (doc) e.stopPropagation();
+        const stageRect = this.stageEl.getBoundingClientRect();
+        this.pageCurl.updateInteractiveTurn(pt.x - stageRect.left, pt.y - stageRect.top);
+      }
+    };
+
+    const onTouchEnd = (rawEvent: Event) => {
+      const e = rawEvent as TouchEvent;
+      if (dragMode === 'curl') {
+        if (e.cancelable) e.preventDefault();
+        if (doc) e.stopPropagation();
+        dragMode = 'ignore';
+        const dx = lastHostX - startHostX;
+        const dt = Math.max(1, Date.now() - startTime);
+        const velocity = Math.abs(dx) / dt;
+        const stageW = Math.max(1, this.stageEl.clientWidth || window.innerWidth);
+        const commit = Math.abs(dx) > stageW * 0.2 || velocity > 0.45;
+        void this.pageCurl.finishInteractiveTurn(commit).then(async () => {
+          if (!commit) {
+            if (dragLogicalDir === 'next') await this.engine.prev();
+            else await this.engine.next();
+          }
+          this.isCurling = false;
+        });
+        return;
+      }
+
+      if (
+        dragMode === 'none' &&
+        this.touchSwipeStart &&
+        e.changedTouches.length === 1 &&
+        !this.manga.isZoomed() &&
+        this.settings.flow === 'paginated' &&
+        this.settings.pageTurnMode !== 'curl'
+      ) {
+        const pt = toHostCoords(e.changedTouches[0]);
+        const dx = pt.x - this.touchSwipeStart.x;
+        const dy = pt.y - this.touchSwipeStart.y;
+        const dt = Date.now() - this.touchSwipeStart.t;
+        if (dt < 450 && Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+          const rtl = Boolean(this.book.isMangaMode && this.book.mangaRtl);
+          if (dx < 0) void (rtl ? this.engine.prev() : this.engine.next());
+          else void (rtl ? this.engine.next() : this.engine.prev());
+        }
+      }
+      this.touchSwipeStart = null;
+      dragMode = 'ignore';
+    };
+
+    const opts: AddEventListenerOptions = signal ? { passive: false, signal } : { passive: false };
+    target.addEventListener('touchstart', onTouchStart, opts);
+    target.addEventListener('touchmove', onTouchMove, opts);
+    target.addEventListener('touchend', onTouchEnd, opts);
+    target.addEventListener('touchcancel', onTouchEnd, opts);
+  }
+
+  private async enterMangaScrollMode(initialIndex?: number): Promise<void> {
+    const book = this.engine.view?.book as unknown as FoliateBookLike | undefined;
+    if (!book || !Array.isArray(book.sections) || book.sections.length === 0) return;
+
+    this.pageCurl.cancel();
+    this.isCurling = false;
+    this.viewportEl.style.display = 'none';
+
+    if (!this.mangaScrollHostEl) {
+      const host = document.createElement('div');
+      host.className = 'yj-manga-scroll-host';
+      this.stageEl.insertBefore(host, this.statusStripEl);
+      this.mangaScrollHostEl = host;
+    }
+
+    this.mangaScroll?.destroy();
+    const scrollView = new MangaScrollView();
+    this.mangaScroll = scrollView;
+
+    this.manga.attachTouchZoom(this.stageEl, this.mangaScrollHostEl, (scale) => {
+      this.updateZoomFab(scale);
+    });
+
+    await scrollView.mount(this.mangaScrollHostEl, book, {
+      initialIndex: initialIndex ?? this.currentRelocate.index ?? 0,
+      bleed: Boolean(this.book.mangaBleed),
+      onRelocate: (info) => {
+        this.handleRelocate({
+          fraction: info.fraction,
+          cfi: '',
+          index: info.index,
+          chapterTitle: info.chapterTitle,
+          pageLabel: info.pageLabel,
+        });
+      },
+      onTapCenter: () => {
+        if (!this.manga.isZoomed()) {
+          this.toggleHud(!this.hudVisible);
+        }
+      },
+    });
+    this.updateFixedPageFab();
+  }
+
+  private async exitMangaScrollMode(): Promise<void> {
+    if (!this.mangaScroll) return;
+    const savedIndex = this.mangaScroll.getCurrentIndex();
+    this.mangaScroll.destroy();
+    this.mangaScroll = null;
+    this.mangaScrollHostEl?.remove();
+    this.mangaScrollHostEl = null;
+
+    this.viewportEl.style.display = '';
+    this.manga.attachTouchZoom(this.stageEl, this.viewportEl, (scale) => {
+      this.updateZoomFab(scale);
+    });
+    await this.engine.goTo(savedIndex);
+    this.updateFixedPageFab();
+  }
+
+  private toggleHud(visible: boolean): void {
+    this.hudVisible = visible;
+    this.topHudEl.classList.toggle('hidden', !visible);
+    this.bottomHudEl.classList.toggle('hidden', !visible);
+  }
+
+  private handleSelection(sel: SelectionInfo | null): void {
+    this.currentSelection = sel;
+    if (!sel) {
+      this.hideSelectionPill();
+      return;
+    }
+    this.showSelectionPill(sel);
+  }
+
+  private hideSelectionPill(): void {
+    this.selectionPillEl?.remove();
+    this.selectionPillEl = null;
+  }
+
+  private showSelectionPill(sel: SelectionInfo): void {
+    this.hideSelectionPill();
+
+    const pill = document.createElement('div');
+    pill.className = 'yj-selection-pill';
+    pill.innerHTML = `
+      <div class="yj-selection-row">
+        ${(['yellow', 'green', 'blue', 'pink', 'purple'] as const)
+          .map(
+            (c) =>
+              `<button class="yj-color-dot" data-color="${c}" style="background:${HIGHLIGHT_HEX[c]}" title="划线 ${c}"></button>`
+          )
+          .join('')}
+        <button class="yj-sel-btn" data-style="squiggly">波浪线</button>
+        <button class="yj-sel-btn" data-style="underline">下划线</button>
+      </div>
+      <div class="yj-selection-row">
+        <button class="yj-sel-btn primary" id="yj-sel-thought">💬 写本章说想法</button>
+        <button class="yj-sel-btn" id="yj-sel-copy">复制</button>
+      </div>
+    `;
+
+    document.body.appendChild(pill);
+    this.selectionPillEl = pill;
+
+    const pillRect = pill.getBoundingClientRect();
+    const topSpace = sel.rect.top;
+    const top =
+      topSpace > pillRect.height + 16
+        ? sel.rect.top - pillRect.height - 10
+        : Math.min(window.innerHeight - pillRect.height - 16, sel.rect.bottom + 10);
+    const left = Math.max(
+      10,
+      Math.min(window.innerWidth - pillRect.width - 10, sel.rect.left + sel.rect.width / 2 - pillRect.width / 2)
+    );
+    pill.style.top = `${Math.round(top)}px`;
+    pill.style.left = `${Math.round(left)}px`;
+
+    pill.querySelectorAll('.yj-color-dot').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const color = (btn as HTMLElement).dataset.color as Exclude<HighlightColor, 'none'>;
+        void this.createHighlight(sel, color, 'highlight', false);
+      });
+    });
+
+    pill.querySelectorAll('[data-style]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const style = (btn as HTMLElement).dataset.style as HighlightStyle;
+        void this.createHighlight(sel, 'blue', style, false);
+      });
+    });
+
+    pill.querySelector('#yj-sel-thought')?.addEventListener('click', () => {
+      void this.createHighlight(sel, 'yellow', 'highlight', true);
+    });
+
+    pill.querySelector('#yj-sel-copy')?.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(sel.text);
+      } catch {
+        // ignore
+      }
+      this.engine.clearSelection();
+      this.hideSelectionPill();
+    });
+  }
+
+  private async createHighlight(
+    sel: SelectionInfo,
+    color: HighlightColor,
+    style: HighlightStyle,
+    openThoughtAfter: boolean
+  ): Promise<void> {
+    const existing = this.annotations.find((a) => a.cfi === sel.cfi);
+    const now = Date.now();
+    const ann: AnnotationItem = existing
+      ? { ...existing, color, style, updatedAt: now }
+      : {
+          id: 'ann_' + now + '_' + Math.random().toString(36).slice(2, 6),
+          bookId: this.book.id,
+          cfi: sel.cfi,
+          sectionIndex: sel.sectionIndex,
+          chapterTitle: sel.chapterTitle || this.currentRelocate.chapterTitle,
+          selectedText: sel.text,
+          color,
+          style,
+          thoughts: [],
+          createdAt: now,
+          updatedAt: now,
+        };
+
+    await saveAnnotation(ann);
+    this.annotations = await getAnnotationsByBook(this.book.id);
+    this.qidian.setAnnotations(this.annotations);
+    this.engine.clearSelection();
+    this.hideSelectionPill();
+
+    if (openThoughtAfter) {
+      this.openCommentDrawer(ann);
+    }
+  }
+
+  private async openOrCreateParagraphComment(
+    cfi: string,
+    sectionIndex: number,
+    text: string
+  ): Promise<void> {
+    const existing = this.annotations.find((a) => a.cfi === cfi && a.sectionIndex === sectionIndex);
+    if (existing) {
+      this.openCommentDrawer(existing);
+      return;
+    }
+    const now = Date.now();
+    const draft: AnnotationItem = {
+      id: 'ann_' + now + '_' + Math.random().toString(36).slice(2, 6),
+      bookId: this.book.id,
+      cfi,
+      sectionIndex,
+      chapterTitle: this.currentRelocate.chapterTitle,
+      selectedText: text.slice(0, 220),
+      color: 'none',
+      style: 'thought-only',
+      thoughts: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.openCommentDrawer(draft, true);
+  }
+
+  private updateFixedPageFab(): void {
+    const showFab =
+      this.engine.isFixedLayout() || Boolean(this.book.isMangaMode) || Boolean(this.mangaScroll);
+    if (!showFab) {
+      this.pageCommentFabEl?.remove();
+      this.pageCommentFabEl = null;
+      this.spreadFabEl?.remove();
+      this.spreadFabEl = null;
+      return;
+    }
+    const count = this.qidian.getFixedPageComments(this.currentRelocate.index);
+    if (!this.pageCommentFabEl) {
+      const fab = document.createElement('button');
+      fab.className = 'yj-page-comment-fab';
+      fab.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.openFixedPageCommentDrawer(this.currentRelocate.index);
+      });
+      this.stageEl.appendChild(fab);
+      this.pageCommentFabEl = fab;
+    }
+    this.pageCommentFabEl.textContent = count > 0 ? `💬 本页说 (${count})` : `💬 本页说`;
+
+    if (this.engine.getSectionCount() >= 2) {
+      if (!this.spreadFabEl) {
+        const sfab = document.createElement('button');
+        sfab.className = 'yj-spread-fab';
+        sfab.textContent = '📖 拼跨页';
+        sfab.addEventListener('click', (e) => {
+          e.stopPropagation();
+          void this.openSpreadModal('next');
+        });
+        this.stageEl.appendChild(sfab);
+        this.spreadFabEl = sfab;
+      }
+      this.spreadFabEl.style.bottom = this.zoomResetFabEl
+        ? 'calc(68px + env(safe-area-inset-bottom))'
+        : 'calc(28px + env(safe-area-inset-bottom))';
+    } else {
+      this.spreadFabEl?.remove();
+      this.spreadFabEl = null;
+    }
+  }
+
+  private async openSpreadModal(defaultPair: 'prev' | 'next'): Promise<void> {
+    const book = this.engine.view?.book as unknown as FoliateBookLike | undefined;
+    if (!book || (book.sections?.length ?? 0) < 2) return;
+
+    if (!this.spreadModal) {
+      this.spreadModal = new MangaSpreadModal(document.body);
+    }
+    await this.spreadModal.show({
+      book,
+      currentIndex: this.currentRelocate.index,
+      defaultPair,
+      isRtl: Boolean(this.book.isMangaMode && this.book.mangaRtl),
+      onClose: () => {
+        this.spreadModal = null;
+      },
+    });
+  }
+
+  private openFixedPageCommentDrawer(sectionIndex: number): void {
+    const existing = this.annotations.find(
+      (a) => a.isPageComment && a.sectionIndex === sectionIndex
+    );
+    if (existing) {
+      this.openCommentDrawer(existing);
+      return;
+    }
+    const now = Date.now();
+    const pageNum = sectionIndex + 1;
+    const draft: AnnotationItem = {
+      id: 'ann_page_' + now,
+      bookId: this.book.id,
+      cfi: '',
+      sectionIndex,
+      pageLabel: `第 ${pageNum} 页`,
+      chapterTitle: this.currentRelocate.chapterTitle || `第 ${pageNum} 页`,
+      selectedText: `[第 ${pageNum} 页 画面/整页批注]`,
+      color: 'none',
+      style: 'thought-only',
+      isPageComment: true,
+      thoughts: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.openCommentDrawer(draft, true);
+  }
+
+  private updateZoomFab(scale: number): void {
+    if (scale > 1.05) {
+      if (!this.zoomResetFabEl) {
+        const btn = document.createElement('button');
+        btn.className = 'yj-page-comment-fab';
+        btn.style.left = '16px';
+        btn.style.right = 'auto';
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.manga.resetZoom();
+        });
+        this.stageEl.appendChild(btn);
+        this.zoomResetFabEl = btn;
+      }
+      this.zoomResetFabEl.textContent = `🔍 ${Math.round(scale * 100)}% (点此还原)`;
+    } else {
+      this.zoomResetFabEl?.remove();
+      this.zoomResetFabEl = null;
+    }
+    if (this.spreadFabEl) {
+      this.spreadFabEl.style.bottom = this.zoomResetFabEl
+        ? 'calc(68px + env(safe-area-inset-bottom))'
+        : 'calc(28px + env(safe-area-inset-bottom))';
+    }
+  }
+
+  private openCommentDrawer(ann: AnnotationItem, isUnsavedDraft = false): void {
+    this.closeSheet();
+    const backdrop = document.createElement('div');
+    backdrop.className = 'yj-sheet-backdrop';
+    this.sheetBackdropEl = backdrop;
+
+    const renderPanel = (currentAnn: AnnotationItem, draftFlag: boolean) => {
+      backdrop.innerHTML = '';
+      const panel = document.createElement('div');
+      panel.className = 'yj-sheet-panel';
+
+      const floorsHtml =
+        currentAnn.thoughts.length === 0
+          ? `<div style="text-align:center; padding:18px; color:var(--yj-text-secondary); font-size:13px;">还没有人发本章说，抢个沙发写下你的想法吧～</div>`
+          : currentAnn.thoughts
+              .map(
+                (t, idx) => `
+          <div class="yj-floor-item">
+            <div style="display:flex; justify-content:space-between; font-size:11px; color:var(--yj-text-secondary);">
+              <span><b>#${idx + 1} 楼</b> · ${new Date(t.createdAt).toLocaleString()}</span>
+              <button class="yj-del-thought" data-tid="${t.id}" style="background:none;border:none;color:#dc2626;cursor:pointer;font-size:11px;">删除</button>
+            </div>
+            <div style="font-size:14px; line-height:1.55;">${escapeHtml(t.content)}</div>
+          </div>`
+              )
+              .join('');
+
+      panel.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <div style="font-weight:700; font-size:16px;">💬 本章说 (${currentAnn.thoughts.length})</div>
+          <div style="display:flex; gap:8px;">
+            ${!draftFlag ? `<button id="yj-ann-del" class="yj-small-btn danger">删除划线</button>` : ''}
+            <button id="yj-sheet-close" class="yj-small-btn">关闭</button>
+          </div>
+        </div>
+        <div class="yj-quote-box">“${escapeHtml(currentAnn.selectedText)}”</div>
+        ${
+          !currentAnn.isPageComment
+            ? `<div style="display:flex; gap:8px; align-items:center; font-size:12px;">
+                <span style="color:var(--yj-text-secondary);">划线色:</span>
+                ${(['yellow', 'green', 'blue', 'pink', 'purple'] as const)
+                  .map(
+                    (c) =>
+                      `<button class="yj-color-dot yj-pick-color" data-color="${c}" style="background:${HIGHLIGHT_HEX[c]}; ${currentAnn.color === c ? 'outline:2px solid var(--yj-primary);' : ''}"></button>`
+                  )
+                  .join('')}
+              </div>`
+            : ''
+        }
+        <div class="yj-sheet-body">${floorsHtml}</div>
+        <div style="display:flex; gap:8px; padding-top:6px; border-top:1px solid var(--yj-border);">
+          <input id="yj-thought-input" type="text" placeholder="写下你的本章说想法（支持盖楼追评）..." style="flex:1; padding:10px 12px; border-radius:10px; border:1px solid var(--yj-border); background:var(--yj-bg); color:var(--yj-text-primary); outline:none; font-size:14px;" />
+          <button id="yj-thought-send" class="yj-pill-btn-primary">发送</button>
+        </div>
+      `;
+
+      backdrop.appendChild(panel);
+
+      panel.querySelector('#yj-sheet-close')?.addEventListener('click', () => this.closeSheet());
+
+      panel.querySelector('#yj-ann-del')?.addEventListener('click', async () => {
+        await deleteAnnotation(currentAnn.id);
+        this.annotations = await getAnnotationsByBook(this.book.id);
+        this.qidian.setAnnotations(this.annotations);
+        this.updateFixedPageFab();
+        this.closeSheet();
+      });
+
+      panel.querySelectorAll('.yj-pick-color').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          currentAnn.color = (btn as HTMLElement).dataset.color as Exclude<HighlightColor, 'none'>;
+          if (currentAnn.style === 'thought-only') currentAnn.style = 'highlight';
+          currentAnn.updatedAt = Date.now();
+          await saveAnnotation(currentAnn);
+          this.annotations = await getAnnotationsByBook(this.book.id);
+          this.qidian.setAnnotations(this.annotations);
+          renderPanel(currentAnn, false);
+        });
+      });
+
+      panel.querySelectorAll('.yj-del-thought').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const tid = (btn as HTMLElement).dataset.tid;
+          currentAnn.thoughts = currentAnn.thoughts.filter((t) => t.id !== tid);
+          currentAnn.updatedAt = Date.now();
+          await saveAnnotation(currentAnn);
+          this.annotations = await getAnnotationsByBook(this.book.id);
+          this.qidian.setAnnotations(this.annotations);
+          this.updateFixedPageFab();
+          renderPanel(currentAnn, false);
+        });
+      });
+
+      const sendThought = async () => {
+        const input = panel.querySelector('#yj-thought-input') as HTMLInputElement;
+        const text = input?.value.trim();
+        if (!text) return;
+        const reply: ThoughtReply = {
+          id: 'th_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
+          content: text,
+          createdAt: Date.now(),
+        };
+        currentAnn.thoughts = [...currentAnn.thoughts, reply];
+        currentAnn.updatedAt = Date.now();
+        await saveAnnotation(currentAnn);
+        this.annotations = await getAnnotationsByBook(this.book.id);
+        this.qidian.setAnnotations(this.annotations);
+        this.updateFixedPageFab();
+        renderPanel(currentAnn, false);
+      };
+
+      panel.querySelector('#yj-thought-send')?.addEventListener('click', () => void sendThought());
+      panel.querySelector('#yj-thought-input')?.addEventListener('keydown', (e) => {
+        if ((e as KeyboardEvent).key === 'Enter') void sendThought();
+      });
+    };
+
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) this.closeSheet();
+    });
+
+    renderPanel(ann, isUnsavedDraft);
+    document.body.appendChild(backdrop);
+  }
+
+  private openTocNotesSheet(activeTab: 'toc' | 'notes'): void {
+    this.closeSheet();
+    const backdrop = document.createElement('div');
+    backdrop.className = 'yj-sheet-backdrop';
+    this.sheetBackdropEl = backdrop;
+
+    const panel = document.createElement('div');
+    panel.className = 'yj-sheet-panel';
+
+    const render = (tab: 'toc' | 'notes') => {
+      const toc = this.engine.getToc();
+      panel.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <div style="display:flex; gap:8px;">
+            <button id="yj-tab-toc" class="yj-shelf-tab ${tab === 'toc' ? 'active' : ''}">目录 (${toc.length})</button>
+            <button id="yj-tab-notes" class="yj-shelf-tab ${tab === 'notes' ? 'active' : ''}">本书笔记 (${this.annotations.length})</button>
+          </div>
+          <button id="yj-sheet-close" class="yj-small-btn">关闭</button>
+        </div>
+        <div class="yj-sheet-body" id="yj-toc-body"></div>
+      `;
+
+      const body = panel.querySelector('#yj-toc-body')!;
+      if (tab === 'toc') {
+        const renderTocItems = (items: TocItem[], depth = 0) => {
+          for (const item of items) {
+            const row = document.createElement('div');
+            row.style.cssText = `padding:10px 8px 10px ${8 + depth * 16}px; border-bottom:1px solid var(--yj-border); font-size:14px; cursor:pointer;`;
+            row.textContent = item.label || '章节';
+            row.onclick = () => {
+              if (this.mangaScroll) {
+                const idx = this.engine.getToc().indexOf(item);
+                this.mangaScroll.goTo(Math.max(0, idx));
+              } else {
+                void this.engine.goTo(item.href);
+              }
+              this.closeSheet();
+              this.toggleHud(false);
+            };
+            body.appendChild(row);
+            if (item.subitems?.length) renderTocItems(item.subitems, depth + 1);
+          }
+        };
+        if (toc.length === 0) {
+          body.innerHTML = `<div style="text-align:center; padding:24px; color:var(--yj-text-secondary);">本书暂无内嵌目录</div>`;
+        } else {
+          renderTocItems(toc);
+        }
+      } else {
+        if (this.annotations.length === 0) {
+          body.innerHTML = `<div style="text-align:center; padding:24px; color:var(--yj-text-secondary);">本书暂无划线与想法</div>`;
+        } else {
+          for (const ann of this.annotations) {
+            const itemEl = document.createElement('div');
+            itemEl.className = 'yj-floor-item';
+            itemEl.style.cursor = 'pointer';
+            itemEl.innerHTML = `
+              <div style="font-size:13px; font-style:italic;">“${escapeHtml(ann.selectedText)}”</div>
+              <div style="font-size:11px; color:var(--yj-text-secondary);">${escapeHtml(ann.chapterTitle || '')} · 💬 ${ann.thoughts.length} 条想法</div>
+            `;
+            itemEl.onclick = async () => {
+              this.closeSheet();
+              if (ann.cfi) await this.engine.goTo(ann.cfi);
+              else await this.engine.goTo(ann.sectionIndex);
+            };
+            body.appendChild(itemEl);
+          }
+        }
+      }
+
+      panel.querySelector('#yj-tab-toc')?.addEventListener('click', () => render('toc'));
+      panel.querySelector('#yj-tab-notes')?.addEventListener('click', () => render('notes'));
+      panel.querySelector('#yj-sheet-close')?.addEventListener('click', () => this.closeSheet());
+    };
+
+    backdrop.appendChild(panel);
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) this.closeSheet();
+    });
+    render(activeTab);
+    document.body.appendChild(backdrop);
+  }
+
+  private openMangaSheet(): void {
+    this.closeSheet();
+    const backdrop = document.createElement('div');
+    backdrop.className = 'yj-sheet-backdrop';
+    this.sheetBackdropEl = backdrop;
+
+    const panel = document.createElement('div');
+    panel.className = 'yj-sheet-panel';
+
+    const render = () => {
+      const isScroll = Boolean(this.book.mangaScroll);
+      panel.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <div style="font-weight:700; font-size:16px;">🖼️ 漫画与固定版式增强</div>
+          <button id="yj-sheet-close" class="yj-small-btn">关闭</button>
+        </div>
+        <div class="yj-sheet-body">
+          <div>
+            <div style="font-size:12px; color:var(--yj-text-secondary); margin-bottom:6px;">漫画阅读方式</div>
+            <div class="yj-seg-group">
+              <button id="yj-m-mode-paged" class="yj-seg-btn ${!isScroll ? 'active' : ''}">📖 左右翻页</button>
+              <button id="yj-m-mode-scroll" class="yj-seg-btn ${isScroll ? 'active' : ''}">📜 上下连续滚动 (条漫)</button>
+            </div>
+          </div>
+          <label style="display:flex; justify-content:space-between; align-items:center; padding:8px 0;">
+            <div>
+              <div style="font-weight:600;">开启漫画阅读模式</div>
+              <div style="font-size:12px; color:var(--yj-text-secondary);">针对图片版 EPUB / PDF / CBZ 优化</div>
+            </div>
+            <input id="yj-m-mode" type="checkbox" ${this.book.isMangaMode ? 'checked' : ''} style="width:20px;height:20px;accent-color:var(--yj-primary);" />
+          </label>
+          ${
+            !isScroll
+              ? `<label style="display:flex; justify-content:space-between; align-items:center; padding:8px 0;">
+                  <div>
+                    <div style="font-weight:600;">日漫右翻左 (RTL)</div>
+                    <div style="font-size:12px; color:var(--yj-text-secondary);">点左侧 / 右滑翻到下一页</div>
+                  </div>
+                  <input id="yj-m-rtl" type="checkbox" ${this.book.mangaRtl ? 'checked' : ''} style="width:20px;height:20px;accent-color:var(--yj-primary);" />
+                </label>`
+              : ''
+          }
+          <label style="display:flex; justify-content:space-between; align-items:center; padding:8px 0;">
+            <div>
+              <div style="font-weight:600;">全屏去白边沉浸黑底</div>
+              <div style="font-size:12px; color:var(--yj-text-secondary);">移除页边距，图片满屏贴合</div>
+            </div>
+            <input id="yj-m-bleed" type="checkbox" ${this.book.mangaBleed ? 'checked' : ''} style="width:20px;height:20px;accent-color:var(--yj-primary);" />
+          </label>
+          <div style="padding:6px 0;">
+            <div style="font-size:12px; color:var(--yj-text-secondary); margin-bottom:6px;">大跨页双页拼接（当前页 + 相邻页合为一整页）</div>
+            <div style="display:flex; gap:8px;">
+              <button id="yj-m-spread-prev" class="yj-small-btn" style="flex:1; padding:9px;">← 当前 + 上一页</button>
+              <button id="yj-m-spread-next" class="yj-small-btn" style="flex:1; padding:9px;">当前 + 下一页 →</button>
+            </div>
+          </div>
+          <div style="display:flex; gap:10px; padding-top:6px;">
+            <button id="yj-m-zoom-reset" class="yj-small-btn" style="flex:1; padding:10px;">还原缩放 (100%)</button>
+            <button id="yj-m-page-note" class="yj-pill-btn-primary" style="flex:1; padding:10px;">💬 写本页说批注</button>
+          </div>
+        </div>
+      `;
+
+      panel.querySelector('#yj-sheet-close')?.addEventListener('click', () => this.closeSheet());
+      panel.querySelector('#yj-m-mode-paged')?.addEventListener('click', async () => {
+        if (!this.book.mangaScroll) return;
+        this.book.mangaScroll = false;
+        await saveBook(this.book);
+        await this.exitMangaScrollMode();
+        render();
+      });
+      panel.querySelector('#yj-m-mode-scroll')?.addEventListener('click', async () => {
+        if (this.book.mangaScroll) return;
+        this.book.mangaScroll = true;
+        this.book.isMangaMode = true;
+        await saveBook(this.book);
+        await this.enterMangaScrollMode(this.currentRelocate.index);
+        render();
+      });
+      panel.querySelector('#yj-m-mode')?.addEventListener('change', async (e) => {
+        const checked = (e.target as HTMLInputElement).checked;
+        this.book.isMangaMode = checked;
+        if (checked && !this.book.shelfIds.includes('manga')) {
+          this.book.shelfIds = [...this.book.shelfIds, 'manga'];
+        }
+        this.manga.isMangaMode = checked;
+        await saveBook(this.book);
+        this.updateFixedPageFab();
+        render();
+      });
+      panel.querySelector('#yj-m-rtl')?.addEventListener('change', async (e) => {
+        const checked = (e.target as HTMLInputElement).checked;
+        this.book.mangaRtl = checked;
+        if (checked) this.book.isMangaMode = true;
+        this.manga.setRtl(checked, this.engine.view);
+        await saveBook(this.book);
+        render();
+      });
+      panel.querySelector('#yj-m-bleed')?.addEventListener('change', async (e) => {
+        const checked = (e.target as HTMLInputElement).checked;
+        this.book.mangaBleed = checked;
+        if (checked) this.book.isMangaMode = true;
+        this.manga.mangaBleed = checked;
+        this.mangaScroll?.setBleed(checked);
+        this.applyAppThemeToShell();
+        this.engine.applySettings(this.settings, checked);
+        await saveBook(this.book);
+        render();
+      });
+      panel.querySelector('#yj-m-spread-prev')?.addEventListener('click', () => {
+        this.closeSheet();
+        void this.openSpreadModal('prev');
+      });
+      panel.querySelector('#yj-m-spread-next')?.addEventListener('click', () => {
+        this.closeSheet();
+        void this.openSpreadModal('next');
+      });
+      panel.querySelector('#yj-m-zoom-reset')?.addEventListener('click', () => {
+        this.manga.resetZoom();
+        this.closeSheet();
+      });
+      panel.querySelector('#yj-m-page-note')?.addEventListener('click', () => {
+        this.closeSheet();
+        this.openFixedPageCommentDrawer(this.currentRelocate.index);
+      });
+    };
+
+    backdrop.appendChild(panel);
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) this.closeSheet();
+    });
+    render();
+    document.body.appendChild(backdrop);
+  }
+
+  private openSettingsSheet(): void {
+    this.closeSheet();
+    const backdrop = document.createElement('div');
+    backdrop.className = 'yj-sheet-backdrop';
+    this.sheetBackdropEl = backdrop;
+
+    const panel = document.createElement('div');
+    panel.className = 'yj-sheet-panel';
+
+    const render = () => {
+      panel.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <div style="font-weight:700; font-size:16px;">Aa 阅读排版设置</div>
+          <button id="yj-sheet-close" class="yj-small-btn">完成</button>
+        </div>
+        <div class="yj-sheet-body">
+          <div style="display:flex; gap:8px;">
+            ${(
+              [
+                ['light', '纯白', '#fff', '#1c1c1e'],
+                ['sepia', '羊皮纸', '#f4ecd8', '#3b2e1e'],
+                ['mist', '护眼绿', '#e3ece6', '#243028'],
+                ['dark', '暗夜黑', '#141416', '#d4d4d8'],
+              ] as const
+            )
+              .map(
+                ([key, label, bg, fg]) =>
+                  `<button class="yj-theme-chip ${this.settings.theme === key ? 'active' : ''}" data-theme="${key}" style="background:${bg}; color:${fg};">${label}</button>`
+              )
+              .join('')}
+          </div>
+
+          <div style="display:flex; align-items:center; justify-content:space-between;">
+            <span>字号大小 (${this.settings.fontSize}px)</span>
+            <div style="display:flex; gap:8px;">
+              <button id="yj-fs-dec" class="yj-small-btn">A-</button>
+              <button id="yj-fs-inc" class="yj-small-btn">A+</button>
+            </div>
+          </div>
+
+          <div>
+            <div style="font-size:12px; color:var(--yj-text-secondary); margin-bottom:6px;">翻页动画与阅读方式</div>
+            <div class="yj-seg-group">
+              ${(
+                [
+                  ['curl', '仿真翻页'],
+                  ['slide', '左右滑动'],
+                  ['none', '无动画'],
+                  ['scrolled', '上下滚动'],
+                ] as const
+              )
+                .map(([key, label]) => {
+                  const isActive =
+                    key === 'scrolled'
+                      ? Boolean(this.book.mangaScroll || this.settings.flow === 'scrolled')
+                      : !this.book.mangaScroll &&
+                        this.settings.flow === 'paginated' &&
+                        this.settings.pageTurnMode === key;
+                  return `<button class="yj-seg-btn yj-turnmode-btn ${isActive ? 'active' : ''}" data-mode="${key}">${label}</button>`;
+                })
+                .join('')}
+            </div>
+          </div>
+
+          <div style="display:flex; align-items:center; justify-content:space-between;">
+            <span>阅读字体</span>
+            <div style="display:flex; gap:6px;">
+              ${(
+                [
+                  ['system', '系统'],
+                  ['songti', '宋体'],
+                  ['kaiti', '楷体'],
+                  ['hei', '黑体'],
+                ] as const
+              )
+                .map(
+                  ([key, label]) =>
+                    `<button class="yj-small-btn yj-font-btn" data-font="${key}" style="${this.settings.fontFamily === key ? 'background:var(--yj-primary);color:#fff;' : ''}">${label}</button>`
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <label style="display:flex; justify-content:space-between; align-items:center;">
+            <span>显示起点式「本章说」段尾气泡</span>
+            <input id="yj-s-badges" type="checkbox" ${this.settings.showQidianBadges ? 'checked' : ''} style="width:20px;height:20px;accent-color:var(--yj-primary);" />
+          </label>
+
+          <label style="display:flex; justify-content:space-between; align-items:center;">
+            <span>点按任意段落即可快速写段评</span>
+            <input id="yj-s-tap-para" type="checkbox" ${this.settings.tapParagraphToComment ? 'checked' : ''} style="width:20px;height:20px;accent-color:var(--yj-primary);" />
+          </label>
+        </div>
+      `;
+
+      panel.querySelector('#yj-sheet-close')?.addEventListener('click', () => this.closeSheet());
+
+      panel.querySelectorAll('.yj-theme-chip').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          this.settings.theme = (btn as HTMLElement).dataset.theme as ReaderSettings['theme'];
+          await this.applyAndPersistSettings();
+          render();
+        });
+      });
+
+      panel.querySelector('#yj-fs-dec')?.addEventListener('click', async () => {
+        this.settings.fontSize = Math.max(12, this.settings.fontSize - 2);
+        await this.applyAndPersistSettings();
+        render();
+      });
+
+      panel.querySelector('#yj-fs-inc')?.addEventListener('click', async () => {
+        this.settings.fontSize = Math.min(34, this.settings.fontSize + 2);
+        await this.applyAndPersistSettings();
+        render();
+      });
+
+      panel.querySelectorAll('.yj-turnmode-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const mode = (btn as HTMLElement).dataset.mode as 'curl' | 'slide' | 'none' | 'scrolled';
+          if (mode === 'scrolled') {
+            if (this.engine.isFixedLayout() || this.book.isMangaMode) {
+              this.book.mangaScroll = true;
+              await saveBook(this.book);
+              await this.enterMangaScrollMode(this.currentRelocate.index);
+            } else {
+              this.settings.flow = 'scrolled';
+              await this.applyAndPersistSettings();
+            }
+          } else {
+            if (this.book.mangaScroll) {
+              this.book.mangaScroll = false;
+              await saveBook(this.book);
+              await this.exitMangaScrollMode();
+            }
+            this.settings.flow = 'paginated';
+            this.settings.pageTurnMode = mode;
+            await this.applyAndPersistSettings();
+          }
+          render();
+        });
+      });
+
+      panel.querySelectorAll('.yj-font-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          this.settings.fontFamily = (btn as HTMLElement).dataset.font as ReaderSettings['fontFamily'];
+          await this.applyAndPersistSettings();
+          render();
+        });
+      });
+
+      panel.querySelector('#yj-s-badges')?.addEventListener('change', async (e) => {
+        this.settings.showQidianBadges = (e.target as HTMLInputElement).checked;
+        this.qidian.setShowBadges(this.settings.showQidianBadges);
+        await saveReaderSettings(this.settings);
+      });
+
+      panel.querySelector('#yj-s-tap-para')?.addEventListener('change', async (e) => {
+        this.settings.tapParagraphToComment = (e.target as HTMLInputElement).checked;
+        this.qidian.setTapParagraphToComment(this.settings.tapParagraphToComment);
+        this.topHudEl.querySelector('#yj-rd-para-mode')?.classList.toggle('active', this.settings.tapParagraphToComment);
+        await saveReaderSettings(this.settings);
+      });
+    };
+
+    backdrop.appendChild(panel);
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) this.closeSheet();
+    });
+    render();
+    document.body.appendChild(backdrop);
+  }
+
+  private openSearchSheet(): void {
+    this.closeSheet();
+    const backdrop = document.createElement('div');
+    backdrop.className = 'yj-sheet-backdrop';
+    this.sheetBackdropEl = backdrop;
+
+    const panel = document.createElement('div');
+    panel.className = 'yj-sheet-panel';
+    panel.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <div style="font-weight:700; font-size:16px;">🔍 书内全文搜索</div>
+        <button id="yj-sheet-close" class="yj-small-btn">关闭</button>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <input id="yj-inbook-q" type="search" placeholder="输入字、词或段落搜索本书..." value="${escapeHtml(this.activeSearchQuery)}" style="flex:1; padding:9px 12px; border-radius:10px; border:1px solid var(--yj-border); background:var(--yj-bg); color:var(--yj-text-primary); outline:none;" />
+        <button id="yj-inbook-go" class="yj-pill-btn-primary">搜索</button>
+      </div>
+      <div class="yj-sheet-body" id="yj-search-results">
+        <div style="text-align:center; padding:20px; color:var(--yj-text-secondary); font-size:13px;">输入词语开始搜索</div>
+      </div>
+    `;
+
+    backdrop.appendChild(panel);
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) {
+        this.closeSheet();
+      }
+    });
+    panel.querySelector('#yj-sheet-close')?.addEventListener('click', () => {
+      this.closeSheet();
+    });
+
+    const renderMatches = (q: string, matches: BookSearchHit[]) => {
+      const resEl = panel.querySelector('#yj-search-results')!;
+      resEl.innerHTML = '';
+      if (matches.length === 0) {
+        resEl.innerHTML = `<div style="text-align:center; padding:20px; color:var(--yj-text-secondary);">未找到包含“${escapeHtml(q)}”的段落</div>`;
+        return;
+      }
+      matches.forEach((hit, idx) => {
+        const item = document.createElement('div');
+        item.className = 'yj-floor-item';
+        item.style.cursor = 'pointer';
+        item.innerHTML = `
+          <div style="font-size:11px; color:var(--yj-primary); display:flex; justify-content:space-between;">
+            <span>${escapeHtml(hit.chapterTitle)}</span>
+            <span>#${idx + 1}</span>
+          </div>
+          <div style="font-size:13px; line-height:1.5;">
+            ${escapeHtml(hit.excerptBefore)}<mark class="yj-mark">${escapeHtml(hit.matchText)}</mark>${escapeHtml(hit.excerptAfter)}
+          </div>`;
+        item.onclick = () => {
+          this.closeSheet();
+          this.toggleHud(false);
+          this.activateSearchStepper(q, matches, idx);
+        };
+        resEl.appendChild(item);
+      });
+    };
+
+    const runSearch = async () => {
+      const q = (panel.querySelector('#yj-inbook-q') as HTMLInputElement)?.value.trim();
+      const resEl = panel.querySelector('#yj-search-results')!;
+      if (!q) return;
+      resEl.innerHTML = `<div style="text-align:center; padding:20px; color:var(--yj-text-secondary);">正在检索中...</div>`;
+      const matches = await this.engine.searchFast(q);
+      renderMatches(q, matches);
+    };
+
+    panel.querySelector('#yj-inbook-go')?.addEventListener('click', () => void runSearch());
+    panel.querySelector('#yj-inbook-q')?.addEventListener('keydown', (e) => {
+      if ((e as KeyboardEvent).key === 'Enter') void runSearch();
+    });
+
+    if (this.activeSearchMatches.length > 0 && this.activeSearchQuery) {
+      renderMatches(this.activeSearchQuery, this.activeSearchMatches);
+    }
+
+    document.body.appendChild(backdrop);
+  }
+
+  private activateSearchStepper(query: string, matches: BookSearchHit[], index: number): void {
+    this.activeSearchQuery = query;
+    this.activeSearchMatches = matches;
+    this.jumpToSearchMatch(index);
+  }
+
+  private jumpToSearchMatch(index: number): void {
+    const len = this.activeSearchMatches.length;
+    if (len === 0) return;
+    this.activeSearchIndex = ((index % len) + len) % len;
+    const hit = this.activeSearchMatches[this.activeSearchIndex];
+    if (hit.cfi) {
+      void this.engine.goTo(hit.cfi);
+    } else {
+      void this.engine.goTo(hit.sectionIndex);
+    }
+    this.renderSearchStepper();
+  }
+
+  private renderSearchStepper(): void {
+    if (this.activeSearchMatches.length === 0) {
+      this.closeSearchStepper();
+      return;
+    }
+    if (!this.searchStepperEl) {
+      const el = document.createElement('div');
+      el.className = 'yj-search-stepper';
+      this.stageEl.appendChild(el);
+      this.searchStepperEl = el;
+    }
+
+    const total = this.activeSearchMatches.length;
+    const cur = this.activeSearchIndex + 1;
+    const hit = this.activeSearchMatches[this.activeSearchIndex];
+
+    this.searchStepperEl.innerHTML = `
+      <div class="yj-stepper-top">
+        <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+          🔍 “${escapeHtml(this.activeSearchQuery)}” · 第 <b>${cur}/${total}</b> 处 (${escapeHtml(hit.chapterTitle)})
+        </span>
+        <div style="display:flex; gap:6px; flex-shrink:0;">
+          <button id="yj-step-list" class="yj-stepper-btn" style="padding:3px 8px;">列表</button>
+          <button id="yj-step-close" class="yj-stepper-btn" style="padding:3px 8px;">✕ 退出</button>
+        </div>
+      </div>
+      <div class="yj-stepper-actions">
+        <button id="yj-step-prev" class="yj-stepper-btn">◀ 上一处</button>
+        <button id="yj-step-next" class="yj-stepper-btn primary">下一处 ▶</button>
+        <button id="yj-step-next-para" class="yj-stepper-btn">下一段/翻页 ⤵</button>
+      </div>
+    `;
+
+    this.searchStepperEl.querySelector('#yj-step-prev')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.jumpToSearchMatch(this.activeSearchIndex - 1);
+    });
+    this.searchStepperEl.querySelector('#yj-step-next')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.jumpToSearchMatch(this.activeSearchIndex + 1);
+    });
+    this.searchStepperEl.querySelector('#yj-step-next-para')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void this.engine.next();
+    });
+    this.searchStepperEl.querySelector('#yj-step-list')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.openSearchSheet();
+    });
+    this.searchStepperEl.querySelector('#yj-step-close')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.closeSearchStepper();
+    });
+  }
+
+  private closeSearchStepper(): void {
+    this.activeSearchQuery = '';
+    this.activeSearchMatches = [];
+    this.activeSearchIndex = 0;
+    this.engine.clearSearch();
+    this.searchStepperEl?.remove();
+    this.searchStepperEl = null;
+  }
+
+  private async applyAndPersistSettings(): Promise<void> {
+    this.applyAppThemeToShell();
+    this.engine.applySettings(this.settings, this.book.mangaBleed);
+    this.qidian.setTheme(this.settings.theme);
+    this.qidian.scheduleRenderBadges();
+    await saveReaderSettings(this.settings);
+  }
+
+  public hasOpenOverlay(): boolean {
+    if (this.spreadModal?.isOpen()) {
+      this.spreadModal.hide();
+      return true;
+    }
+    if (this.sheetBackdropEl || this.selectionPillEl || this.hudVisible) {
+      this.closeSheet();
+      this.hideSelectionPill();
+      this.toggleHud(false);
+      return true;
+    }
+    return false;
+  }
+
+  private closeSheet(): void {
+    this.sheetBackdropEl?.remove();
+    this.sheetBackdropEl = null;
+  }
+
+  public close(): void {
+    if (this.saveProgressTimer) clearTimeout(this.saveProgressTimer);
+    for (const ctrl of this.docCurlAborts.values()) ctrl.abort();
+    this.docCurlAborts.clear();
+    this.spreadModal?.hide();
+    this.spreadModal = null;
+    this.pageCurl.destroy();
+    this.mangaScroll?.destroy();
+    this.mangaScroll = null;
+    this.mangaScrollHostEl?.remove();
+    this.mangaScrollHostEl = null;
+    this.closeSearchStepper();
+    this.closeSheet();
+    this.hideSelectionPill();
+    this.qidian.destroy();
+    this.manga.destroy();
+    this.engine.destroy();
+    this.host.innerHTML = '';
+    this.callbacks.onExit();
+  }
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}

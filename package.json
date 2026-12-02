@@ -1,0 +1,27 @@
+{
+  "name": "yuejian-reader",
+  "version": "1.0.0",
+  "private": true,
+  "description": "阅见 (YueJian) - 离线版微信读书 Android App (无限书架 + WiFi传书 + 本章说 + 漫画模式)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "cap:sync": "npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/app": "^7.1.2",
+    "@capacitor/core": "^7.6.11",
+    "@capacitor/status-bar": "^7.0.0",
+    "jszip": "^3.10.1",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.6.11",
+    "@types/qrcode": "^1.5.5",
+    "typescript": "^5.6.3",
+    "vite": "^6.0.0"
+  }
+}

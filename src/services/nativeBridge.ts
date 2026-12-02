@@ -1,0 +1,185 @@
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+import type {
+  BookRecord,
+  BookUploadedEvent,
+  NativePickedFile,
+  WifiServerInfo,
+} from '../types/models';
+
+export interface YueJianNativeInterface {
+  startWifiServer(): Promise<WifiServerInfo>;
+  stopWifiServer(): Promise<WifiServerInfo | void>;
+  getWifiServerStatus(): Promise<WifiServerInfo>;
+  pickLocalBookFiles(): Promise<{ files: NativePickedFile[] }>;
+  deleteBookFile(options: { nativePath: string }): Promise<{ deleted: boolean }>;
+  listPendingUploads(): Promise<{ uploads: BookUploadedEvent[] }>;
+  acknowledgeUpload(options: { nativePath: string }): Promise<void>;
+  addListener(
+    eventName: 'bookUploaded',
+    listenerFunc: (event: BookUploadedEvent) => void
+  ): Promise<PluginListenerHandle>;
+}
+
+const YueJianNative = registerPlugin<YueJianNativeInterface>('YueJianNative');
+
+const ACCEPTED_EXTENSIONS = '.epub,.pdf,.mobi,.azw3,.fb2,.cbz,.txt';
+
+const DEFAULT_STOPPED_STATUS: WifiServerInfo = {
+  running: false,
+  url: '',
+  ip: '',
+  port: 0,
+  uploadedCount: 0,
+};
+
+export function isNativeAndroid(): boolean {
+  return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+}
+
+export async function startWifiServer(): Promise<WifiServerInfo> {
+  if (!isNativeAndroid()) {
+    throw new Error('WiFi 局域网传书服务端仅支持在 Android 客户端运行');
+  }
+  return YueJianNative.startWifiServer();
+}
+
+export async function stopWifiServer(): Promise<void> {
+  if (!isNativeAndroid()) {
+    return;
+  }
+  await YueJianNative.stopWifiServer();
+}
+
+export async function getWifiServerStatus(): Promise<WifiServerInfo> {
+  if (!isNativeAndroid()) {
+    return { ...DEFAULT_STOPPED_STATUS };
+  }
+  return YueJianNative.getWifiServerStatus();
+}
+
+export async function onBookUploaded(
+  cb: (ev: BookUploadedEvent) => void
+): Promise<() => void> {
+  if (!isNativeAndroid()) {
+    return () => {};
+  }
+  const handle = await YueJianNative.addListener('bookUploaded', cb);
+  return () => {
+    void handle.remove().catch(() => {});
+  };
+}
+
+export async function listPendingUploads(): Promise<BookUploadedEvent[]> {
+  if (!isNativeAndroid()) {
+    return [];
+  }
+  const res = await YueJianNative.listPendingUploads();
+  return Array.isArray(res?.uploads) ? res.uploads : [];
+}
+
+export async function acknowledgeUpload(nativePath: string): Promise<void> {
+  if (!isNativeAndroid() || !nativePath) {
+    return;
+  }
+  await YueJianNative.acknowledgeUpload({ nativePath });
+}
+
+export async function pickLocalBookFiles(): Promise<{
+  nativeFiles?: NativePickedFile[];
+  webFiles?: File[];
+}> {
+  if (isNativeAndroid()) {
+    const res = await YueJianNative.pickLocalBookFiles();
+    return { nativeFiles: Array.isArray(res?.files) ? res.files : [] };
+  }
+
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.accept = ACCEPTED_EXTENSIONS;
+    input.style.position = 'fixed';
+    input.style.left = '-9999px';
+    input.style.top = '-9999px';
+    input.style.opacity = '0';
+
+    let settled = false;
+    let focusTimer: number | undefined;
+
+    const cleanup = () => {
+      if (focusTimer !== undefined) {
+        window.clearTimeout(focusTimer);
+      }
+      window.removeEventListener('focus', handleWindowFocus);
+      input.removeEventListener('change', handleChange);
+      input.removeEventListener('cancel', handleCancel);
+      if (input.parentNode) {
+        input.parentNode.removeChild(input);
+      }
+    };
+
+    const finish = (files: File[]) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({ webFiles: files });
+    };
+
+    const handleChange = () => {
+      const files = input.files ? Array.from(input.files) : [];
+      finish(files);
+    };
+
+    const handleCancel = () => {
+      finish([]);
+    };
+
+    const handleWindowFocus = () => {
+      focusTimer = window.setTimeout(() => {
+        if (!settled) {
+          const files = input.files ? Array.from(input.files) : [];
+          finish(files);
+        }
+      }, 400);
+    };
+
+    input.addEventListener('change', handleChange, { once: true });
+    input.addEventListener('cancel', handleCancel, { once: true });
+    window.addEventListener('focus', handleWindowFocus, { once: true });
+
+    document.body.appendChild(input);
+    input.click();
+  });
+}
+
+export async function loadBookFile(
+  book: BookRecord,
+  webBlobFallback?: Blob
+): Promise<File> {
+  if (isNativeAndroid() && book.nativePath) {
+    const srcUrl = Capacitor.convertFileSrc(book.nativePath);
+    const response = await fetch(srcUrl);
+    if (!response.ok) {
+      throw new Error(`无法读取本地书籍文件 (HTTP ${response.status}): ${book.fileName}`);
+    }
+    const blob = await response.blob();
+    return new File([blob], book.fileName, {
+      type: blob.type || undefined,
+    });
+  }
+
+  if (webBlobFallback) {
+    return new File([webBlobFallback], book.fileName, {
+      type: webBlobFallback.type || undefined,
+    });
+  }
+
+  throw new Error(`未找到书籍文件内容: ${book.title || book.fileName}`);
+}
+
+export async function deleteNativeBookFile(nativePath?: string): Promise<void> {
+  if (!isNativeAndroid() || !nativePath) {
+    return;
+  }
+  await YueJianNative.deleteBookFile({ nativePath });
+}

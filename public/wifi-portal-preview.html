@@ -1,0 +1,1065 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>阅见 · 局域网无线传书</title>
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --card: #ffffff;
+      --text: #1c222b;
+      --text-secondary: #687382;
+      --text-muted: #98a2b3;
+      --primary: #1b88ee;
+      --primary-hover: #1374d1;
+      --primary-soft: #eaf4fe;
+      --success: #16a34a;
+      --success-soft: #e8f8ee;
+      --danger: #dc2626;
+      --danger-soft: #feeceb;
+      --warning: #d97706;
+      --warning-soft: #fef5e7;
+      --border: #e5e9f0;
+      --shadow: 0 6px 24px rgba(18, 32, 56, 0.06);
+      --radius: 16px;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+        "Microsoft YaHei", "Noto Sans CJK SC", "Helvetica Neue", Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      min-height: 100vh;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .container {
+      max-width: 880px;
+      margin: 0 auto;
+      padding: 28px 18px 48px;
+    }
+
+    /* Header */
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-bottom: 22px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #2595f5, #1470cc);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      box-shadow: 0 6px 16px rgba(27, 136, 238, 0.25);
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      font-size: 21px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .brand-sub {
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .conn-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 14px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      background: var(--card);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.03);
+    }
+
+    .conn-badge.connected {
+      background: var(--success-soft);
+      border-color: #bce8cb;
+      color: #15803d;
+    }
+
+    .conn-badge.disconnected {
+      background: var(--warning-soft);
+      border-color: #f9dbad;
+      color: #b45309;
+    }
+
+    .conn-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .conn-badge.connected .conn-dot {
+      animation: pulse 2s infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+
+    /* Card */
+    .card {
+      background: var(--card);
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow);
+      padding: 22px;
+      margin-bottom: 18px;
+    }
+
+    /* Dropzone */
+    .dropzone {
+      border: 2px dashed #c8d6e8;
+      border-radius: 14px;
+      background: #fafcff;
+      padding: 36px 20px;
+      text-align: center;
+      transition: all 0.2s ease;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .dropzone:hover,
+    .dropzone.drag-over {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+      transform: translateY(-1px);
+    }
+
+    .drop-icon {
+      width: 56px;
+      height: 56px;
+      margin: 0 auto 14px;
+      border-radius: 50%;
+      background: var(--primary-soft);
+      color: var(--primary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .drop-title {
+      font-size: 17px;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+
+    .drop-desc {
+      font-size: 13px;
+      color: var(--text-secondary);
+      margin-bottom: 16px;
+    }
+
+    .format-tags {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 20px;
+    }
+
+    .format-tag {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 6px;
+      background: #eef2f7;
+      color: #4f5b6b;
+      letter-spacing: 0.03em;
+    }
+
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 11px 24px;
+      border-radius: 999px;
+      border: none;
+      background: var(--primary);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.18s ease, transform 0.12s ease;
+      box-shadow: 0 4px 12px rgba(27, 136, 238, 0.28);
+    }
+
+    .btn-primary:hover {
+      background: var(--primary-hover);
+    }
+
+    .btn-primary:active {
+      transform: scale(0.98);
+    }
+
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .btn-secondary:hover {
+      background: #f6f8fb;
+      color: var(--text);
+    }
+
+    .btn-retry-sm {
+      padding: 3px 10px;
+      border-radius: 999px;
+      border: 1px solid #f5b4b1;
+      background: var(--danger-soft);
+      color: var(--danger);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn-retry-sm:hover {
+      background: #fcd5d3;
+    }
+
+    /* Section Header */
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .section-title {
+      font-size: 15px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .section-meta {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+
+    .section-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* Queue List */
+    .queue-list {
+      max-height: 420px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding-right: 4px;
+    }
+
+    .queue-item {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      background: #fcfdff;
+    }
+
+    .queue-item-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 8px;
+    }
+
+    .file-info {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .file-name {
+      font-size: 14px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .file-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 2px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .status-pill {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+
+    .status-waiting {
+      background: #eef2f6;
+      color: #5a6577;
+    }
+
+    .status-uploading {
+      background: var(--primary-soft);
+      color: var(--primary);
+    }
+
+    .status-done {
+      background: var(--success-soft);
+      color: var(--success);
+    }
+
+    .status-error {
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: #ebeff5;
+      overflow: hidden;
+    }
+
+    .progress-bar {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--primary);
+      transition: width 0.12s linear;
+    }
+
+    .progress-bar.done {
+      background: var(--success);
+    }
+
+    .progress-bar.error {
+      background: var(--danger);
+    }
+
+    /* Phone Shelf Summary */
+    .shelf-summary-bar {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: #f7f9fc;
+      border: 1px solid var(--border);
+      margin-bottom: 12px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .shelf-summary-bar strong {
+      color: var(--text);
+      font-size: 15px;
+    }
+
+    .book-list {
+      max-height: 280px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .book-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid #edf0f5;
+      background: #fff;
+    }
+
+    .book-row-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .book-ext {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 4px 7px;
+      border-radius: 6px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+
+    .book-title {
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .book-meta {
+      font-size: 12px;
+      color: var(--text-muted);
+      flex-shrink: 0;
+      white-space: nowrap;
+    }
+
+    .empty-state {
+      text-align: center;
+      padding: 26px 12px;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(20px);
+      background: rgba(24, 30, 41, 0.92);
+      color: #fff;
+      padding: 10px 18px;
+      border-radius: 999px;
+      font-size: 13px;
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.22s ease;
+      z-index: 100;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    @media (max-width: 600px) {
+      .container {
+        padding: 18px 12px 36px;
+      }
+      .card {
+        padding: 16px;
+      }
+      .dropzone {
+        padding: 26px 14px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">阅见 · 局域网无线传书</h1>
+          <p class="brand-sub">同一 Wi-Fi 下高速传书至手机书架，100% 本地离线传输</p>
+        </div>
+      </div>
+
+      <div id="connBadge" class="conn-badge">
+        <span class="conn-dot"></span>
+        <span id="connText">正在检测手机连接...</span>
+      </div>
+    </header>
+
+    <!-- Upload Dropzone -->
+    <section class="card">
+      <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="拖拽或点击选择电子书文件">
+        <div class="drop-icon" aria-hidden="true">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="17 8 12 3 7 8"></polyline>
+            <line x1="12" y1="3" x2="12" y2="15"></line>
+          </svg>
+        </div>
+        <div class="drop-title">将电子书 / 漫画拖入此处，支持一次批量拖入 100+ 本</div>
+        <div class="drop-desc">支持大文件流式传输，上传完成后自动同步至手机书架</div>
+        <div class="format-tags">
+          <span class="format-tag">EPUB</span>
+          <span class="format-tag">PDF</span>
+          <span class="format-tag">MOBI</span>
+          <span class="format-tag">AZW3</span>
+          <span class="format-tag">FB2</span>
+          <span class="format-tag">CBZ</span>
+          <span class="format-tag">TXT</span>
+        </div>
+        <button id="pickBtn" type="button" class="btn-primary">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 5v14M5 12h14"></path>
+          </svg>
+          选择文件 / 批量导入
+        </button>
+        <input id="fileInput" type="file" accept=".epub,.pdf,.mobi,.azw3,.fb2,.cbz,.txt" multiple class="hidden" />
+      </div>
+    </section>
+
+    <!-- Upload Queue -->
+    <section id="queueCard" class="card hidden">
+      <div class="section-head">
+        <div>
+          <div class="section-title">
+            <span>传输队列</span>
+            <span id="queueSummary" class="section-meta"></span>
+          </div>
+        </div>
+        <div class="section-actions">
+          <button id="retryAllBtn" type="button" class="btn-secondary hidden">重试全部失败</button>
+          <button id="clearDoneBtn" type="button" class="btn-secondary">清除已完成</button>
+        </div>
+      </div>
+      <div id="queueList" class="queue-list"></div>
+    </section>
+
+    <!-- Phone Shelf Summary -->
+    <section class="card">
+      <div class="section-head">
+        <div class="section-title">
+          <span>手机书库实时概览</span>
+          <span class="section-meta">自动同步</span>
+        </div>
+        <button id="refreshBooksBtn" type="button" class="btn-secondary">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+          </svg>
+          刷新列表
+        </button>
+      </div>
+
+      <div class="shelf-summary-bar">
+        <span>书库文件：<strong id="bookCount">0</strong> 本</span>
+        <span>总占用空间：<strong id="bookTotalSize">0 B</strong></span>
+      </div>
+
+      <div id="bookList" class="book-list">
+        <div class="empty-state">正在读取手机书库...</div>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      var MAX_CONCURRENT = 2;
+      var ALLOWED_EXTS = new Set(['epub', 'pdf', 'mobi', 'azw3', 'fb2', 'cbz', 'txt']);
+
+      var dropzone = document.getElementById('dropzone');
+      var fileInput = document.getElementById('fileInput');
+      var pickBtn = document.getElementById('pickBtn');
+      var connBadge = document.getElementById('connBadge');
+      var connText = document.getElementById('connText');
+      var queueCard = document.getElementById('queueCard');
+      var queueSummary = document.getElementById('queueSummary');
+      var queueList = document.getElementById('queueList');
+      var retryAllBtn = document.getElementById('retryAllBtn');
+      var clearDoneBtn = document.getElementById('clearDoneBtn');
+      var refreshBooksBtn = document.getElementById('refreshBooksBtn');
+      var bookCountEl = document.getElementById('bookCount');
+      var bookTotalSizeEl = document.getElementById('bookTotalSize');
+      var bookListEl = document.getElementById('bookList');
+      var toastEl = document.getElementById('toast');
+
+      var tasks = [];
+      var activeCount = 0;
+      var taskSeq = 1;
+      var refreshTimer = null;
+      var toastTimer = null;
+
+      function showToast(msg) {
+        toastEl.textContent = msg;
+        toastEl.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () {
+          toastEl.classList.remove('show');
+        }, 2600);
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function formatSize(bytes) {
+        if (!bytes || bytes <= 0) return '0 B';
+        var units = ['B', 'KB', 'MB', 'GB'];
+        var idx = 0;
+        var val = bytes;
+        while (val >= 1024 && idx < units.length - 1) {
+          val /= 1024;
+          idx++;
+        }
+        return (idx === 0 ? val : val.toFixed(val >= 100 ? 1 : 2)) + ' ' + units[idx];
+      }
+
+      function formatTime(ms) {
+        if (!ms) return '';
+        var d = new Date(ms);
+        var pad = function (n) { return n < 10 ? '0' + n : '' + n; };
+        return (d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+      }
+
+      function getExtension(name) {
+        var dot = name.lastIndexOf('.');
+        if (dot <= 0 || dot === name.length - 1) return '';
+        return name.slice(dot + 1).toLowerCase();
+      }
+
+      function cleanDisplayName(storedName) {
+        var match = /^\d+_[0-9a-fA-F-]+_(.+)$/.exec(storedName);
+        return match ? match[1] : storedName;
+      }
+
+      function checkConnection() {
+        fetch('/api/ping', { cache: 'no-store' })
+          .then(function (res) {
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            return res.json();
+          })
+          .then(function (data) {
+            if (data && data.ok) {
+              connBadge.className = 'conn-badge connected';
+              connText.textContent = '已连接手机书库';
+            } else {
+              throw new Error('Invalid ping');
+            }
+          })
+          .catch(function () {
+            connBadge.className = 'conn-badge disconnected';
+            connText.textContent = '未连接手机服务（请确认手机端已开启传书）';
+          });
+      }
+
+      function fetchPhoneBooks() {
+        fetch('/api/books', { cache: 'no-store' })
+          .then(function (res) {
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            return res.json();
+          })
+          .then(function (data) {
+            var books = (data && Array.isArray(data.books)) ? data.books : [];
+            var totalBytes = 0;
+            for (var i = 0; i < books.length; i++) {
+              totalBytes += Number(books[i].size) || 0;
+            }
+            bookCountEl.textContent = String(books.length);
+            bookTotalSizeEl.textContent = formatSize(totalBytes);
+
+            if (books.length === 0) {
+              bookListEl.innerHTML = '<div class="empty-state">手机书库暂无文件，请拖入电子书开始传输</div>';
+              return;
+            }
+
+            var html = '';
+            for (var j = 0; j < books.length; j++) {
+              var b = books[j];
+              var displayName = cleanDisplayName(b.storedName || '未命名文件');
+              var ext = getExtension(displayName) || 'FILE';
+              html +=
+                '<div class="book-row">' +
+                  '<div class="book-row-left">' +
+                    '<span class="book-ext">' + escapeHtml(ext) + '</span>' +
+                    '<span class="book-title" title="' + escapeHtml(b.storedName || '') + '">' + escapeHtml(displayName) + '</span>' +
+                  '</div>' +
+                  '<span class="book-meta">' + escapeHtml(formatSize(b.size)) + ' · ' + escapeHtml(formatTime(b.modifiedAt)) + '</span>' +
+                '</div>';
+            }
+            bookListEl.innerHTML = html;
+          })
+          .catch(function () {
+            bookListEl.innerHTML = '<div class="empty-state">暂未获取到手机书库列表（可在手机端开启无线传书后刷新）</div>';
+          });
+      }
+
+      function scheduleBookRefresh(immediate) {
+        clearTimeout(refreshTimer);
+        if (immediate) {
+          fetchPhoneBooks();
+        } else {
+          refreshTimer = setTimeout(fetchPhoneBooks, 450);
+        }
+      }
+
+      function updateSummary() {
+        if (tasks.length === 0) {
+          queueCard.classList.add('hidden');
+          return;
+        }
+        queueCard.classList.remove('hidden');
+
+        var done = 0;
+        var error = 0;
+        var uploading = 0;
+        for (var i = 0; i < tasks.length; i++) {
+          var st = tasks[i].status;
+          if (st === 'done') done++;
+          else if (st === 'error') error++;
+          else if (st === 'uploading') uploading++;
+        }
+
+        queueSummary.textContent =
+          '共 ' + tasks.length + ' 个文件 · 上传中 ' + uploading + ' · 已完成 ' + done + (error > 0 ? ' · 失败 ' + error : '');
+        retryAllBtn.classList.toggle('hidden', error === 0);
+      }
+
+      function createTaskElement(task) {
+        var row = document.createElement('div');
+        row.className = 'queue-item';
+        row.innerHTML =
+          '<div class="queue-item-top">' +
+            '<div class="file-info">' +
+              '<div class="file-name" title="' + escapeHtml(task.file.name) + '">' + escapeHtml(task.file.name) + '</div>' +
+              '<div class="file-sub">' +
+                '<span class="js-size">' + escapeHtml(formatSize(task.file.size)) + '</span>' +
+                '<span class="js-speed"></span>' +
+              '</div>' +
+            '</div>' +
+            '<div class="js-status-wrap"></div>' +
+          '</div>' +
+          '<div class="progress-track"><div class="progress-bar js-bar"></div></div>';
+
+        task.el = row;
+        task.speedEl = row.querySelector('.js-speed');
+        task.statusWrapEl = row.querySelector('.js-status-wrap');
+        task.barEl = row.querySelector('.js-bar');
+
+        renderTaskState(task);
+        return row;
+      }
+
+      function renderTaskState(task) {
+        if (!task.el) return;
+        var bar = task.barEl;
+        var statusWrap = task.statusWrapEl;
+
+        bar.style.width = task.progress + '%';
+        bar.className = 'progress-bar js-bar';
+
+        if (task.status === 'waiting') {
+          statusWrap.innerHTML = '<span class="status-pill status-waiting">等待中</span>';
+          task.speedEl.textContent = '队列等待';
+        } else if (task.status === 'uploading') {
+          statusWrap.innerHTML = '<span class="status-pill status-uploading">上传中 ' + task.progress + '%</span>';
+          task.speedEl.textContent = task.speedText || '计算速度...';
+        } else if (task.status === 'done') {
+          bar.style.width = '100%';
+          bar.classList.add('done');
+          statusWrap.innerHTML = '<span class="status-pill status-done">已存入手机书架</span>';
+          task.speedEl.textContent = task.speedText || '传输完成';
+        } else if (task.status === 'error') {
+          bar.classList.add('error');
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn-retry-sm';
+          btn.textContent = '失败重试';
+          btn.onclick = function () {
+            retryTask(task);
+          };
+          statusWrap.innerHTML = '';
+          statusWrap.appendChild(btn);
+          task.speedEl.textContent = task.errorMsg || '传输失败';
+        }
+      }
+
+      function retryTask(task) {
+        if (task.status === 'uploading') return;
+        task.status = 'waiting';
+        task.progress = 0;
+        task.speedText = '';
+        task.errorMsg = '';
+        renderTaskState(task);
+        updateSummary();
+        pumpQueue();
+      }
+
+      function startUpload(task) {
+        activeCount++;
+        task.status = 'uploading';
+        task.progress = 0;
+        task.speedText = '准备上传...';
+        renderTaskState(task);
+        updateSummary();
+
+        var xhr = new XMLHttpRequest();
+        var url = '/api/upload?name=' + encodeURIComponent(task.file.name) + '&size=' + task.file.size;
+        var startTime = Date.now();
+        var lastTime = startTime;
+        var lastLoaded = 0;
+
+        xhr.open('POST', url, true);
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+
+        xhr.upload.onprogress = function (e) {
+          if (!e.lengthComputable) return;
+          var pct = Math.min(99, Math.round((e.loaded / e.total) * 100));
+          task.progress = pct;
+
+          var now = Date.now();
+          var dt = (now - lastTime) / 1000;
+          if (dt >= 0.25 || e.loaded === e.total) {
+            var deltaBytes = e.loaded - lastLoaded;
+            var mbps = dt > 0 ? (deltaBytes / (1024 * 1024)) / dt : 0;
+            task.speedText = mbps.toFixed(2) + ' MB/s';
+            lastTime = now;
+            lastLoaded = e.loaded;
+          }
+          renderTaskState(task);
+        };
+
+        xhr.onload = function () {
+          activeCount--;
+          if (xhr.status >= 200 && xhr.status < 300) {
+            var elapsed = Math.max(0.05, (Date.now() - startTime) / 1000);
+            var avgMbps = (task.file.size / (1024 * 1024)) / elapsed;
+            task.status = 'done';
+            task.progress = 100;
+            task.speedText = '平均 ' + avgMbps.toFixed(2) + ' MB/s';
+            renderTaskState(task);
+            scheduleBookRefresh(activeCount === 0);
+          } else {
+            task.status = 'error';
+            task.errorMsg = 'HTTP ' + xhr.status;
+            renderTaskState(task);
+          }
+          updateSummary();
+          pumpQueue();
+        };
+
+        xhr.onerror = function () {
+          activeCount--;
+          task.status = 'error';
+          task.errorMsg = '网络中断';
+          renderTaskState(task);
+          updateSummary();
+          pumpQueue();
+        };
+
+        xhr.onabort = function () {
+          activeCount--;
+          task.status = 'error';
+          task.errorMsg = '上传已取消';
+          renderTaskState(task);
+          updateSummary();
+          pumpQueue();
+        };
+
+        xhr.send(task.file);
+      }
+
+      function pumpQueue() {
+        while (activeCount < MAX_CONCURRENT) {
+          var nextTask = null;
+          for (var i = 0; i < tasks.length; i++) {
+            if (tasks[i].status === 'waiting') {
+              nextTask = tasks[i];
+              break;
+            }
+          }
+          if (!nextTask) break;
+          startUpload(nextTask);
+        }
+      }
+
+      function enqueueFiles(fileList) {
+        if (!fileList || fileList.length === 0) return;
+
+        var added = 0;
+        var skipped = 0;
+        var fragment = document.createDocumentFragment();
+
+        for (var i = 0; i < fileList.length; i++) {
+          var file = fileList[i];
+          var ext = getExtension(file.name);
+          if (!ALLOWED_EXTS.has(ext)) {
+            skipped++;
+            continue;
+          }
+
+          var task = {
+            id: taskSeq++,
+            file: file,
+            status: 'waiting',
+            progress: 0,
+            speedText: '',
+            errorMsg: '',
+            el: null,
+            speedEl: null,
+            statusWrapEl: null,
+            barEl: null
+          };
+          tasks.push(task);
+          createTaskElement(task);
+          fragment.appendChild(task.el);
+          added++;
+        }
+
+        if (added > 0) {
+          queueList.appendChild(fragment);
+          updateSummary();
+          pumpQueue();
+          showToast('已加入 ' + added + ' 个文件到传输队列' + (skipped > 0 ? '，忽略 ' + skipped + ' 个不支持的格式' : ''));
+        } else if (skipped > 0) {
+          showToast('仅支持 EPUB / PDF / MOBI / AZW3 / FB2 / CBZ / TXT 格式');
+        }
+      }
+
+      // Events
+      pickBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        fileInput.click();
+      });
+
+      dropzone.addEventListener('click', function () {
+        fileInput.click();
+      });
+
+      dropzone.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          fileInput.click();
+        }
+      });
+
+      fileInput.addEventListener('change', function () {
+        enqueueFiles(fileInput.files);
+        fileInput.value = '';
+      });
+
+      ['dragenter', 'dragover'].forEach(function (evName) {
+        dropzone.addEventListener(evName, function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          dropzone.classList.add('drag-over');
+        });
+      });
+
+      ['dragleave', 'drop'].forEach(function (evName) {
+        dropzone.addEventListener(evName, function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          dropzone.classList.remove('drag-over');
+        });
+      });
+
+      dropzone.addEventListener('drop', function (e) {
+        var dt = e.dataTransfer;
+        if (dt && dt.files) {
+          enqueueFiles(dt.files);
+        }
+      });
+
+      retryAllBtn.addEventListener('click', function () {
+        for (var i = 0; i < tasks.length; i++) {
+          if (tasks[i].status === 'error') {
+            tasks[i].status = 'waiting';
+            tasks[i].progress = 0;
+            tasks[i].speedText = '';
+            tasks[i].errorMsg = '';
+            renderTaskState(tasks[i]);
+          }
+        }
+        updateSummary();
+        pumpQueue();
+      });
+
+      clearDoneBtn.addEventListener('click', function () {
+        var remaining = [];
+        for (var i = 0; i < tasks.length; i++) {
+          if (tasks[i].status === 'done') {
+            if (tasks[i].el && tasks[i].el.parentNode) {
+              tasks[i].el.parentNode.removeChild(tasks[i].el);
+            }
+          } else {
+            remaining.push(tasks[i]);
+          }
+        }
+        tasks = remaining;
+        updateSummary();
+      });
+
+      refreshBooksBtn.addEventListener('click', function () {
+        fetchPhoneBooks();
+        showToast('已刷新手机书库');
+      });
+
+      // Init
+      checkConnection();
+      fetchPhoneBooks();
+      setInterval(checkConnection, 8000);
+    })();
+  </script>
+</body>
+</html>

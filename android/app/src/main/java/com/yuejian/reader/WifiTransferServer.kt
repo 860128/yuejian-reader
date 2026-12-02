@@ -1,0 +1,525 @@
+package com.yuejian.reader
+
+import android.content.Context
+import android.net.wifi.WifiManager
+import android.util.Log
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.OutputStream
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.util.Collections
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+class WifiTransferServer(
+    private val context: Context,
+    private val booksDir: File,
+    private val onFileUploaded: (file: File, originalName: String, fileSize: Long) -> Unit
+) {
+    companion object {
+        private const val TAG = "YueJianWifiServer"
+        private const val START_PORT = 8899
+        private const val MAX_PORT = 8915
+        private const val MAX_HEADER_BYTES = 64 * 1024
+        private const val STREAM_BUFFER_SIZE = 65536
+        private const val SOCKET_TIMEOUT_MS = 60_000
+
+        fun getLanIpAddress(context: Context): String {
+            data class IpCandidate(val score: Int, val ip: String)
+            val candidates = mutableListOf<IpCandidate>()
+
+            try {
+                val interfaces = NetworkInterface.getNetworkInterfaces()
+                if (interfaces != null) {
+                    for (ni in Collections.list(interfaces)) {
+                        if (!ni.isUp || ni.isLoopback || ni.isVirtual) continue
+                        val name = ni.name.lowercase(Locale.ROOT)
+                        val ifaceScore = when {
+                            name.startsWith("wlan") -> 100
+                            name.startsWith("ap") || name.startsWith("swlan") -> 80
+                            name.startsWith("eth") -> 60
+                            name.contains("tun") || name.contains("vpn") || name.contains("rmnet") -> -50
+                            else -> 10
+                        }
+
+                        for (addr in Collections.list(ni.inetAddresses)) {
+                            if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                                val host = addr.hostAddress ?: continue
+                                val rangeScore = when {
+                                    host.startsWith("192.168.") -> 50
+                                    host.startsWith("10.") -> 40
+                                    isPrivate172(host) -> 30
+                                    else -> 5
+                                }
+                                candidates.add(IpCandidate(ifaceScore + rangeScore, host))
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "NetworkInterface scan failed: ${e.message}")
+            }
+
+            val best = candidates.maxByOrNull { it.score }
+            if (best != null && best.score > 0) {
+                return best.ip
+            }
+
+            // Fallback to WifiManager IPv4
+            try {
+                val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                @Suppress("DEPRECATION")
+                val ipInt = wifiManager?.connectionInfo?.ipAddress ?: 0
+                if (ipInt != 0) {
+                    return String.format(
+                        Locale.US,
+                        "%d.%d.%d.%d",
+                        ipInt and 0xff,
+                        ipInt shr 8 and 0xff,
+                        ipInt shr 16 and 0xff,
+                        ipInt shr 24 and 0xff
+                    )
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "WifiManager fallback failed: ${e.message}")
+            }
+
+            return candidates.firstOrNull()?.ip ?: "127.0.0.1"
+        }
+
+        private fun isPrivate172(ip: String): Boolean {
+            if (!ip.startsWith("172.")) return false
+            val parts = ip.split('.')
+            if (parts.size < 2) return false
+            val second = parts[1].toIntOrNull() ?: return false
+            return second in 16..31
+        }
+    }
+
+    private val running = AtomicBoolean(false)
+    private val uploadedCounter = AtomicInteger(0)
+
+    private var serverSocket: ServerSocket? = null
+    private var executor: ExecutorService? = null
+    private var acceptThread: Thread? = null
+
+    @Volatile
+    var port: Int = 0
+        private set
+
+    val isRunning: Boolean
+        get() = running.get()
+
+    val uploadedCount: Int
+        get() = uploadedCounter.get()
+
+    @Synchronized
+    fun start(): Int {
+        if (running.get() && port > 0) {
+            return port
+        }
+
+        if (!booksDir.exists()) {
+            booksDir.mkdirs()
+        }
+
+        var boundSocket: ServerSocket? = null
+        var boundPort = 0
+        var lastError: IOException? = null
+
+        for (candidatePort in START_PORT..MAX_PORT) {
+            try {
+                val socket = ServerSocket()
+                socket.reuseAddress = true
+                socket.bind(InetSocketAddress(InetAddress.getByName("0.0.0.0"), candidatePort), 64)
+                boundSocket = socket
+                boundPort = candidatePort
+                break
+            } catch (e: IOException) {
+                lastError = e
+            }
+        }
+
+        if (boundSocket == null) {
+            throw IOException("Unable to bind HTTP server on ports $START_PORT..$MAX_PORT", lastError)
+        }
+
+        serverSocket = boundSocket
+        port = boundPort
+        running.set(true)
+
+        val pool = Executors.newCachedThreadPool()
+        executor = pool
+
+        val thread = Thread({
+            while (running.get()) {
+                try {
+                    val client = boundSocket.accept()
+                    if (!running.get()) {
+                        client.close()
+                        break
+                    }
+                    pool.execute { handleClient(client) }
+                } catch (e: IOException) {
+                    if (running.get()) {
+                        Log.w(TAG, "Accept error: ${e.message}")
+                    }
+                }
+            }
+        }, "YueJian-WifiAccept")
+        thread.isDaemon = true
+        acceptThread = thread
+        thread.start()
+
+        return boundPort
+    }
+
+    @Synchronized
+    fun stop() {
+        running.set(false)
+        port = 0
+        try {
+            serverSocket?.close()
+        } catch (_: IOException) {
+        }
+        serverSocket = null
+
+        try {
+            executor?.shutdownNow()
+        } catch (_: Exception) {
+        }
+        executor = null
+        acceptThread = null
+    }
+
+    private fun handleClient(socket: Socket) {
+        try {
+            socket.soTimeout = SOCKET_TIMEOUT_MS
+            val input = BufferedInputStream(socket.getInputStream(), STREAM_BUFFER_SIZE)
+            val output = socket.getOutputStream()
+
+            val headerBytes = readHeaderBytes(input) ?: return
+            val headerText = String(headerBytes, StandardCharsets.ISO_8859_1)
+            val lines = headerText.split("\r\n", "\n")
+            if (lines.isEmpty()) {
+                sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Empty request"}""")
+                return
+            }
+
+            val requestParts = lines[0].trim().split(Regex("\\s+"))
+            if (requestParts.size < 2) {
+                sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Malformed request line"}""")
+                return
+            }
+
+            val method = requestParts[0].uppercase(Locale.ROOT)
+            val rawTarget = requestParts[1]
+
+            val headers = HashMap<String, String>()
+            for (i in 1 until lines.size) {
+                val line = lines[i]
+                if (line.isEmpty()) continue
+                val colon = line.indexOf(':')
+                if (colon > 0) {
+                    val key = line.substring(0, colon).trim().lowercase(Locale.ROOT)
+                    val value = line.substring(colon + 1).trim()
+                    headers[key] = value
+                }
+            }
+
+            if (method == "OPTIONS") {
+                sendCorsPreflight(output)
+                return
+            }
+
+            val qIndex = rawTarget.indexOf('?')
+            val path = if (qIndex >= 0) rawTarget.substring(0, qIndex) else rawTarget
+            val query = if (qIndex >= 0) rawTarget.substring(qIndex + 1) else ""
+
+            when {
+                method == "GET" && (path == "/" || path == "/index.html") -> servePortalHtml(output)
+                method == "GET" && path == "/api/ping" -> sendJson(output, 200, "OK", """{"ok":true,"app":"YueJian"}""")
+                method == "GET" && path == "/api/books" -> serveBooksList(output)
+                method == "POST" && path == "/api/upload" -> handleUpload(input, output, query, headers)
+                else -> sendJson(output, 404, "Not Found", """{"ok":false,"error":"Route not found"}""")
+            }
+        } catch (e: SocketTimeoutException) {
+            Log.w(TAG, "Client socket timed out: ${e.message}")
+        } catch (e: Exception) {
+            Log.e(TAG, "Error handling client request", e)
+        } finally {
+            try {
+                socket.close()
+            } catch (_: IOException) {
+            }
+        }
+    }
+
+    /**
+     * Reads raw HTTP header bytes directly from BufferedInputStream until CRLFCRLF (or LFLF),
+     * stopping at the exact first byte of the request body so zero body bytes are lost.
+     */
+    private fun readHeaderBytes(input: BufferedInputStream): ByteArray? {
+        val baos = ByteArrayOutputStream(2048)
+        var state = 0 // 1: \r, 2: \r\n, 3: \r\n\r, 4: done; also handles \n\n
+        var prevByte = -1
+
+        while (baos.size() < MAX_HEADER_BYTES) {
+            val b = input.read()
+            if (b == -1) {
+                return if (baos.size() == 0) null else baos.toByteArray()
+            }
+            baos.write(b)
+
+            state = when {
+                b == '\r'.code && (state == 0 || state == 2) -> state + 1
+                b == '\n'.code && (state == 1 || state == 3) -> state + 1
+                b == '\n'.code && prevByte == '\n'.code -> 4
+                b == '\r'.code -> 1
+                else -> 0
+            }
+            prevByte = b
+
+            if (state == 4) {
+                return baos.toByteArray()
+            }
+        }
+        throw IOException("HTTP headers exceed $MAX_HEADER_BYTES bytes")
+    }
+
+    private fun servePortalHtml(output: OutputStream) {
+        val htmlBytes = try {
+            context.assets.open("wifi-portal.html").use { it.readBytes() }
+        } catch (e: IOException) {
+            Log.e(TAG, "Failed to read wifi-portal.html asset", e)
+            sendJson(output, 500, "Internal Server Error", """{"ok":false,"error":"Missing portal asset"}""")
+            return
+        }
+        sendResponse(output, 200, "OK", "text/html; charset=utf-8", htmlBytes)
+    }
+
+    private fun serveBooksList(output: OutputStream) {
+        if (!booksDir.exists()) {
+            booksDir.mkdirs()
+        }
+
+        val files = booksDir.listFiles { file ->
+            file.isFile && !file.name.startsWith(".tmp_") && !file.name.endsWith(".meta.json")
+        }?.sortedByDescending { it.lastModified() } ?: emptyList()
+
+        val sb = StringBuilder(256)
+        sb.append("""{"books":[""")
+        files.forEachIndexed { index, file ->
+            if (index > 0) sb.append(',')
+            sb.append("""{"storedName":"""")
+            sb.append(jsonEscape(file.name))
+            sb.append("""","size":""")
+            sb.append(file.length())
+            sb.append(""","modifiedAt":""")
+            sb.append(file.lastModified())
+            sb.append('}')
+        }
+        sb.append("]}")
+
+        sendJson(output, 200, "OK", sb.toString())
+    }
+
+    private fun handleUpload(
+        input: BufferedInputStream,
+        output: OutputStream,
+        query: String,
+        headers: Map<String, String>
+    ) {
+        val contentLengthStr = headers["content-length"]
+        val contentLength = contentLengthStr?.toLongOrNull()
+        if (contentLength == null || contentLength < 0L) {
+            sendJson(output, 411, "Length Required", """{"ok":false,"error":"Valid Content-Length required"}""")
+            return
+        }
+
+        if (headers["expect"]?.equals("100-continue", ignoreCase = true) == true) {
+            output.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
+            output.flush()
+        }
+
+        val rawName = extractQueryParam(query, "name") ?: "book_${System.currentTimeMillis()}.bin"
+        val originalName = sanitizeOriginalName(rawName)
+        val safeName = sanitizeFilenameKeepExt(originalName)
+        val shortUuid = UUID.randomUUID().toString().substring(0, 8)
+        val storedFileName = "${System.currentTimeMillis()}_${shortUuid}_$safeName"
+
+        if (!booksDir.exists()) {
+            booksDir.mkdirs()
+        }
+
+        val tempFile = File(booksDir, ".tmp_${UUID.randomUUID()}")
+        val destFile = File(booksDir, storedFileName)
+        var completed = false
+
+        try {
+            val buffer = ByteArray(STREAM_BUFFER_SIZE)
+            var remaining = contentLength
+
+            FileOutputStream(tempFile).use { fos ->
+                while (remaining > 0L) {
+                    val toRead = minOf(buffer.size.toLong(), remaining).toInt()
+                    val read = input.read(buffer, 0, toRead)
+                    if (read == -1) {
+                        throw EOFException("Unexpected EOF with $remaining bytes remaining")
+                    }
+                    fos.write(buffer, 0, read)
+                    remaining -= read
+                }
+                fos.flush()
+            }
+
+            if (!tempFile.renameTo(destFile)) {
+                tempFile.inputStream().use { src ->
+                    FileOutputStream(destFile).use { dst ->
+                        src.copyTo(dst, STREAM_BUFFER_SIZE)
+                    }
+                }
+                tempFile.delete()
+            }
+
+            completed = true
+            val actualSize = destFile.length()
+            uploadedCounter.incrementAndGet()
+
+            try {
+                onFileUploaded(destFile, originalName, actualSize)
+            } catch (cbError: Exception) {
+                Log.e(TAG, "onFileUploaded callback failed", cbError)
+            }
+
+            val json = """{"ok":true,"fileName":"${jsonEscape(originalName)}","nativePath":"${jsonEscape(destFile.absolutePath)}","fileSize":$actualSize}"""
+            sendJson(output, 200, "OK", json)
+        } catch (e: Exception) {
+            Log.e(TAG, "Upload failed for $originalName", e)
+            sendJson(output, 500, "Internal Server Error", """{"ok":false,"error":"${jsonEscape(e.message ?: "Upload failed")}"}""")
+        } finally {
+            if (!completed && tempFile.exists()) {
+                tempFile.delete()
+            }
+        }
+    }
+
+    private fun extractQueryParam(query: String, key: String): String? {
+        if (query.isEmpty()) return null
+        val pairs = query.split('&')
+        for (pair in pairs) {
+            val eq = pair.indexOf('=')
+            val k = if (eq >= 0) pair.substring(0, eq) else pair
+            if (k == key) {
+                val rawVal = if (eq >= 0) pair.substring(eq + 1) else ""
+                return try {
+                    URLDecoder.decode(rawVal, "UTF-8")
+                } catch (_: Exception) {
+                    rawVal
+                }
+            }
+        }
+        return null
+    }
+
+    private fun sanitizeOriginalName(name: String): String {
+        val base = name.substringAfterLast('/').substringAfterLast('\\').trim()
+        return if (base.isEmpty()) "book_${System.currentTimeMillis()}.bin" else base
+    }
+
+    private fun sanitizeFilenameKeepExt(name: String): String {
+        val cleaned = name
+            .replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1F]"), "_")
+            .trim()
+            .trim('.')
+
+        if (cleaned.isEmpty()) {
+            return "book_${System.currentTimeMillis()}.bin"
+        }
+
+        val lastDot = cleaned.lastIndexOf('.')
+        if (lastDot > 0 && lastDot < cleaned.length - 1 && cleaned.length - lastDot <= 16) {
+            val stem = cleaned.substring(0, lastDot).trim().take(90).ifEmpty { "book" }
+            val ext = cleaned.substring(lastDot)
+            return "$stem$ext"
+        }
+
+        return cleaned.take(100)
+    }
+
+    private fun sendCorsPreflight(output: OutputStream) {
+        val headers = buildString {
+            append("HTTP/1.1 204 No Content\r\n")
+            append("Access-Control-Allow-Origin: *\r\n")
+            append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
+            append("Access-Control-Allow-Headers: Content-Type, Content-Length, X-Requested-With\r\n")
+            append("Access-Control-Max-Age: 86400\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(headers.toByteArray(StandardCharsets.US_ASCII))
+        output.flush()
+    }
+
+    private fun sendJson(output: OutputStream, statusCode: Int, statusText: String, jsonBody: String) {
+        sendResponse(output, statusCode, statusText, "application/json; charset=utf-8", jsonBody.toByteArray(StandardCharsets.UTF_8))
+    }
+
+    private fun sendResponse(
+        output: OutputStream,
+        statusCode: Int,
+        statusText: String,
+        contentType: String,
+        body: ByteArray
+    ) {
+        val header = buildString {
+            append("HTTP/1.1 ").append(statusCode).append(' ').append(statusText).append("\r\n")
+            append("Content-Type: ").append(contentType).append("\r\n")
+            append("Content-Length: ").append(body.size).append("\r\n")
+            append("Access-Control-Allow-Origin: *\r\n")
+            append("Cache-Control: no-store\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(header.toByteArray(StandardCharsets.US_ASCII))
+        output.write(body)
+        output.flush()
+    }
+
+    private fun jsonEscape(value: String): String {
+        val sb = StringBuilder(value.length + 8)
+        for (ch in value) {
+            when (ch) {
+                '"' -> sb.append("\\\"")
+                '\\' -> sb.append("\\\\")
+                '\b' -> sb.append("\\b")
+                '\u000C' -> sb.append("\\f")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> {
+                    if (ch.code < 0x20) {
+                        sb.append(String.format(Locale.US, "\\u%04x", ch.code))
+                    } else {
+                        sb.append(ch)
+                    }
+                }
+            }
+        }
+        return sb.toString()
+    }
+}
