@@ -692,7 +692,7 @@ class Resources {
         // make sure it's an idref; if not, try again without the ID assertion
         // mainly because Epub.js used to generate wrong ID assertions
         // https://github.com/futurepress/epub.js/issues/1236
-        if ($itemref && $itemref.nodeName !== 'idref') {
+        if ($itemref && $itemref.localName !== 'itemref') {
             top.at(-1).id = null
             $itemref = CFI.toElement(this.opf, top)
         }
@@ -1046,11 +1046,47 @@ ${doc.querySelector('parsererror').innerText}`)
         return this.resources.resolveCFI(cfi)
     }
     resolveHref(href) {
-        const [path, hash] = href.split('#')
-        const item = this.resources.getItemByHref(decodeURI(path))
-        if (!item) return null
-        const index = this.resources.spine.findIndex(({ idref }) => idref === item.id)
-        const anchor = hash ? doc => getHTMLFragment(doc, hash) : () => 0
+        if (!href || typeof href !== 'string') return null
+        const hashIdx = href.indexOf('#')
+        const rawPath = hashIdx >= 0 ? href.slice(0, hashIdx) : href
+        const rawHash = hashIdx >= 0 ? href.slice(hashIdx + 1) : ''
+        const safeDecode = s => {
+            if (!s) return ''
+            try { return decodeURI(s) } catch { return s }
+        }
+        const safeDecodeComp = s => {
+            if (!s) return ''
+            try { return decodeURIComponent(s) } catch { return safeDecode(s) }
+        }
+        const norm = s => safeDecode(s).replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '').toLowerCase()
+        const normPath = norm(rawPath)
+        const sections = this.sections || []
+        let index = -1
+        if (normPath) {
+            index = sections.findIndex(sec => norm(sec?.id || '') === normPath)
+            if (index < 0) {
+                index = sections.findIndex(sec => {
+                    const sid = norm(sec?.id || '')
+                    return sid && (sid.endsWith('/' + normPath) || normPath.endsWith('/' + sid))
+                })
+            }
+            if (index < 0) {
+                const decodedPath = safeDecode(rawPath)
+                const item = this.resources.getItemByHref(decodedPath)
+                    ?? this.resources.manifest.find(m => norm(m?.href || '') === normPath)
+                if (item) {
+                    index = sections.findIndex(sec => sec?.id === item.href)
+                    if (index < 0) {
+                        index = this.resources.spine.findIndex(({ idref }) => idref === item.id)
+                    }
+                }
+            }
+        }
+        if (index < 0) return null
+        const decodedHash = safeDecodeComp(rawHash)
+        const anchor = rawHash
+            ? doc => getHTMLFragment(doc, decodedHash) ?? getHTMLFragment(doc, rawHash) ?? 0
+            : () => 0
         return { index, anchor }
     }
     splitTOCHref(href) {

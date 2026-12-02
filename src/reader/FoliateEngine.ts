@@ -1,6 +1,6 @@
 import type { BookRecord, HighlightColor, HighlightStyle, ReaderSettings } from '../types/models';
 import { makeTxtBook } from '../services/txtBookAdapter';
-import { BookSearchHit, extractDocumentHits } from '../services/globalSearch';
+import { BookSearchHit, extractDocumentHits, findSearchHitRangeInDoc } from '../services/globalSearch';
 
 export interface TocItem {
   label: string;
@@ -88,6 +88,7 @@ export interface FoliateViewElement extends HTMLElement {
   open(book: unknown): Promise<void>;
   close(): void;
   init(opts: { lastLocation?: unknown; showTextStart?: boolean }): Promise<void>;
+  resolveNavigation?(target: unknown): { index: number; anchor?: unknown } | undefined;
   goTo(target: unknown): Promise<unknown>;
   goToFraction(frac: number): Promise<void>;
   prev(distance?: number): Promise<void>;
@@ -485,6 +486,14 @@ export class FoliateEngine {
       { signal, passive: true }
     );
 
+    doc.addEventListener(
+      'contextmenu',
+      (e) => {
+        e.preventDefault();
+      },
+      { signal }
+    );
+
     signal.addEventListener('abort', () => {
       if (selectionTimer !== null) {
         clearTimeout(selectionTimer);
@@ -691,13 +700,88 @@ export class FoliateEngine {
     await this.#view?.next();
   }
 
-  async goTo(target: string | number | { fraction: number }): Promise<void> {
-    await this.#view?.goTo(target);
+  async goTo(
+    target: string | number | { fraction: number } | { index: number; anchor?: number | ((doc: Document) => unknown) }
+  ): Promise<boolean> {
+    const res = await this.#view?.goTo(target);
+    return Boolean(res);
   }
 
   async goToFraction(frac: number): Promise<void> {
     const clamped = Math.max(0, Math.min(1, frac));
     await this.#view?.goToFraction(clamped);
+  }
+
+  private resolveTocTarget(item: TocItem): { index: number; anchor?: unknown } | string | null {
+    const view = this.#view;
+    if (!view) return null;
+
+    const tryHref = (href?: string): { index: number; anchor?: unknown } | string | null => {
+      if (!href) return null;
+      const resolved = view.resolveNavigation?.(href);
+      if (resolved && typeof resolved.index === 'number' && resolved.index >= 0) {
+        return resolved;
+      }
+      return null;
+    };
+
+    const direct = tryHref(item.href);
+    if (direct) return direct;
+
+    if (item.subitems?.length) {
+      const walk = (subs: TocItem[]): { index: number; anchor?: unknown } | string | null => {
+        for (const sub of subs) {
+          const hit = tryHref(sub.href);
+          if (hit) return hit;
+          if (sub.subitems?.length) {
+            const nested = walk(sub.subitems);
+            if (nested) return nested;
+          }
+        }
+        return null;
+      };
+      const subTarget = walk(item.subitems);
+      if (subTarget) return subTarget;
+    }
+
+    return item.href || null;
+  }
+
+  resolveTocHrefToSectionIndex(item: TocItem): number {
+    const target = this.resolveTocTarget(item);
+    if (target && typeof target === 'object' && typeof target.index === 'number') {
+      return target.index;
+    }
+    const flat: TocItem[] = [];
+    const walk = (items: TocItem[]) => {
+      for (const it of items) {
+        flat.push(it);
+        if (it.subitems?.length) walk(it.subitems);
+      }
+    };
+    walk(this.getToc());
+    return Math.max(0, flat.indexOf(item));
+  }
+
+  async goToTocItem(item: TocItem): Promise<boolean> {
+    const target = this.resolveTocTarget(item);
+    if (!target) return false;
+    const res = await this.#view?.goTo(target);
+    return Boolean(res);
+  }
+
+  async goToSearchHit(hit: BookSearchHit): Promise<boolean> {
+    const view = this.#view;
+    if (!view) return false;
+    const isFixed = this.isFixedLayout() || this.#bookRecord?.format === 'pdf';
+    const target = isFixed
+      ? { index: hit.sectionIndex, anchor: 0 }
+      : {
+          index: hit.sectionIndex,
+          anchor: (doc: Document) => findSearchHitRangeInDoc(doc, hit) ?? 0,
+        };
+    const res = await view.goTo(target);
+    return Boolean(res);
   }
 
   getToc(): TocItem[] {

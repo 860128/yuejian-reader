@@ -510,10 +510,18 @@ export class BookshelfView {
         </div>
         ${!this.isBatchMode ? `<button type="button" class="yj-more-btn" title="书籍详情">···</button>` : ''}
       `;
+      const listLongPress = this.attachLongPress(row, '.yj-more-btn', () => {
+        this.openBookQuickMenu(book, row);
+      });
       row.onclick = (e) => {
         if ((e.target as HTMLElement).closest('.yj-more-btn')) {
           e.stopPropagation();
           this.openBookActionSheet(book);
+          return;
+        }
+        if (listLongPress.wasTriggered()) {
+          listLongPress.resetTriggered();
+          e.preventDefault();
           return;
         }
         if (this.isBatchMode) {
@@ -550,48 +558,8 @@ export class BookshelfView {
       <div class="yj-book-author">${escapeHtml(subtitleText)}</div>
     `;
 
-    let longPressTimer: ReturnType<typeof setTimeout> | null = null;
-    let longPressTriggered = false;
-    let startX = 0;
-    let startY = 0;
-
-    const clearLongPress = () => {
-      if (longPressTimer !== null) {
-        clearTimeout(longPressTimer);
-        longPressTimer = null;
-      }
-    };
-
-    card.addEventListener('pointerdown', (e) => {
-      if (this.isBatchMode) return;
-      if ((e.target as HTMLElement).closest('.yj-cover-more-btn')) return;
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
-
-      longPressTriggered = false;
-      startX = e.clientX;
-      startY = e.clientY;
-      clearLongPress();
-      longPressTimer = setTimeout(() => {
-        longPressTimer = null;
-        longPressTriggered = true;
-        this.openBookActionSheet(book);
-      }, 500);
-    });
-
-    card.addEventListener('pointermove', (e) => {
-      if (longPressTimer === null) return;
-      if (Math.hypot(e.clientX - startX, e.clientY - startY) > 10) {
-        clearLongPress();
-      }
-    });
-
-    card.addEventListener('pointerup', clearLongPress);
-    card.addEventListener('pointercancel', clearLongPress);
-
-    card.addEventListener('contextmenu', (e) => {
-      if (!this.isBatchMode) {
-        e.preventDefault();
-      }
+    const cardLongPress = this.attachLongPress(card, '.yj-cover-more-btn', () => {
+      this.openBookQuickMenu(book, card);
     });
 
     card.onclick = (e) => {
@@ -600,8 +568,8 @@ export class BookshelfView {
         this.openBookActionSheet(book);
         return;
       }
-      if (longPressTriggered) {
-        longPressTriggered = false;
+      if (cardLongPress.wasTriggered()) {
+        cardLongPress.resetTriggered();
         e.preventDefault();
         return;
       }
@@ -613,6 +581,198 @@ export class BookshelfView {
     };
 
     return card;
+  }
+
+  private attachLongPress(
+    el: HTMLElement,
+    ignoreSelector: string,
+    onTrigger: () => void
+  ): { wasTriggered: () => boolean; resetTriggered: () => void } {
+    let longPressTimer: ReturnType<typeof setTimeout> | null = null;
+    let longPressTriggered = false;
+    let startX = 0;
+    let startY = 0;
+
+    const clearLongPress = () => {
+      el.classList.remove('pressing');
+      if (longPressTimer !== null) {
+        clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+    };
+
+    el.addEventListener('pointerdown', (e) => {
+      if (this.isBatchMode) return;
+      if ((e.target as HTMLElement).closest(ignoreSelector)) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+      longPressTriggered = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      clearLongPress();
+      el.classList.add('pressing');
+      longPressTimer = setTimeout(() => {
+        longPressTimer = null;
+        el.classList.remove('pressing');
+        longPressTriggered = true;
+        navigator.vibrate?.(18);
+        onTrigger();
+      }, 420);
+    });
+
+    el.addEventListener('pointermove', (e) => {
+      if (longPressTimer === null) return;
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) > 10) {
+        clearLongPress();
+      }
+    });
+
+    el.addEventListener('pointerup', clearLongPress);
+    el.addEventListener('pointercancel', clearLongPress);
+
+    el.addEventListener('contextmenu', (e) => {
+      if (!this.isBatchMode) {
+        e.preventDefault();
+      }
+    });
+
+    return {
+      wasTriggered: () => longPressTriggered,
+      resetTriggered: () => {
+        longPressTriggered = false;
+      },
+    };
+  }
+
+  private openBookQuickMenu(book: BookRecord, anchorEl: HTMLElement): void {
+    this.closeActiveSheet();
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'yj-quick-menu-backdrop';
+
+    const menu = document.createElement('div');
+    menu.className = 'yj-quick-menu';
+    const finished = isBookFinished(book);
+    const sizeText = book.fileSize >= 1024 * 1024
+      ? `${(book.fileSize / 1024 / 1024).toFixed(1)} MB`
+      : `${Math.max(1, Math.round(book.fileSize / 1024))} KB`;
+
+    menu.innerHTML = `
+      <div class="yj-quick-menu-head">
+        <div class="yj-quick-menu-title">${escapeHtml(book.title)}</div>
+        <div class="yj-quick-menu-meta">${escapeHtml((book.isMangaMode ? '漫画' : book.format).toUpperCase())} · ${escapeHtml(sizeText)}</div>
+      </div>
+      <button type="button" class="yj-quick-menu-item" id="yj-qm-open">📖 打开阅读</button>
+      <button type="button" class="yj-quick-menu-item" id="yj-qm-finish">${finished ? '↩ 取消读完' : '✓ 标记为已读完'}</button>
+      <button type="button" class="yj-quick-menu-item" id="yj-qm-details">🏷️ 详情、分类与书单</button>
+      <div class="yj-quick-menu-divider"></div>
+      <button type="button" class="yj-quick-menu-item danger" id="yj-qm-delete">🗑️ 删除本地书籍</button>
+    `;
+
+    backdrop.appendChild(menu);
+    document.body.appendChild(backdrop);
+    this.activeSheetEl = backdrop;
+
+    const anchorRect = anchorEl.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+    const pad = 12;
+    let left = anchorRect.left + anchorRect.width / 2 - menuRect.width / 2;
+    left = Math.max(pad, Math.min(window.innerWidth - menuRect.width - pad, left));
+
+    let top = anchorRect.bottom + 8;
+    if (top + menuRect.height > window.innerHeight - pad) {
+      top = anchorRect.top - menuRect.height - 8;
+    }
+    if (top < pad) {
+      top = Math.max(pad, Math.min(window.innerHeight - menuRect.height - pad, anchorRect.top + 24));
+    }
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+
+    backdrop.onclick = (e) => {
+      if (e.target === backdrop) this.closeActiveSheet();
+    };
+
+    menu.querySelector('#yj-qm-open')?.addEventListener('click', () => {
+      this.closeActiveSheet();
+      this.callbacks.onOpenBook?.(book);
+    });
+
+    menu.querySelector('#yj-qm-finish')?.addEventListener('click', async () => {
+      const next = !isBookFinished(book);
+      book.isFinished = next;
+      book.finishedAt = next ? Date.now() : undefined;
+      if (next && (book.progress ?? 0) < 1) book.progress = 1;
+      await saveBook(book);
+      this.closeActiveSheet();
+      await this.refreshData();
+      this.render();
+    });
+
+    menu.querySelector('#yj-qm-details')?.addEventListener('click', () => {
+      this.closeActiveSheet();
+      this.openBookActionSheet(book);
+    });
+
+    menu.querySelector('#yj-qm-delete')?.addEventListener('click', () => {
+      this.closeActiveSheet();
+      this.confirmDeleteBooks([book]);
+    });
+  }
+
+  private confirmDeleteBooks(books: BookRecord[]): void {
+    if (books.length === 0) return;
+    this.closeActiveSheet();
+
+    const totalBytes = books.reduce((sum, b) => sum + (b.fileSize || 0), 0);
+    const totalSizeText = totalBytes >= 1024 * 1024
+      ? `${(totalBytes / 1024 / 1024).toFixed(1)} MB`
+      : `${Math.max(1, Math.round(totalBytes / 1024))} KB`;
+
+    const titleText =
+      books.length === 1
+        ? `删除本地《${escapeHtml(books[0].title)}》？`
+        : `删除选中的 ${books.length} 本本地书籍？`;
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'yj-sheet-backdrop';
+    backdrop.style.alignItems = 'center';
+    backdrop.style.justifyContent = 'center';
+
+    const dialog = document.createElement('div');
+    dialog.className = 'yj-confirm-dialog';
+    dialog.innerHTML = `
+      <div class="yj-confirm-title">${titleText}</div>
+      <div class="yj-confirm-desc">
+        将彻底删除手机中的本地书籍文件以释放约 <b>${escapeHtml(totalSizeText)}</b> 空间；你的划线、本章说笔记与历史阅读时长统计会自动保留，日后重新导入同一本书时会自动恢复笔记。
+      </div>
+      <div class="yj-confirm-actions">
+        <button type="button" class="yj-pill-btn-outline" id="yj-del-cancel" style="flex:1; padding:10px 12px;">取消</button>
+        <button type="button" class="yj-confirm-danger-btn" id="yj-del-confirm" style="flex:1; padding:10px 12px;">确认删除</button>
+      </div>
+    `;
+
+    backdrop.appendChild(dialog);
+    backdrop.onclick = (e) => {
+      if (e.target === backdrop) this.closeActiveSheet();
+    };
+    document.body.appendChild(backdrop);
+    this.activeSheetEl = backdrop;
+
+    dialog.querySelector('#yj-del-cancel')?.addEventListener('click', () => {
+      this.closeActiveSheet();
+    });
+
+    dialog.querySelector('#yj-del-confirm')?.addEventListener('click', async () => {
+      this.closeActiveSheet();
+      for (const b of books) {
+        await this.callbacks.onDeleteBook?.(b);
+      }
+      this.selectedBookIds.clear();
+      this.isBatchMode = false;
+      await this.refreshData();
+      this.render();
+    });
   }
 
   private getCardSubtitle(book: BookRecord, finished: boolean, pct: number): string {
@@ -823,18 +983,10 @@ export class BookshelfView {
     this.render();
   }
 
-  private async handleBatchDelete(): Promise<void> {
-    if (this.selectedBookIds.size === 0) return;
-    if (!window.confirm(`确定删除选中的 ${this.selectedBookIds.size} 本书及其笔记吗？`)) return;
-    for (const book of this.books) {
-      if (this.selectedBookIds.has(book.id)) {
-        await this.callbacks.onDeleteBook?.(book);
-      }
-    }
-    this.selectedBookIds.clear();
-    this.isBatchMode = false;
-    await this.refreshData();
-    this.render();
+  private handleBatchDelete(): void {
+    const selected = this.books.filter((b) => this.selectedBookIds.has(b.id));
+    if (selected.length === 0) return;
+    this.confirmDeleteBooks(selected);
   }
 
   private openBatchMoveShelfSheet(): void {
@@ -1119,12 +1271,8 @@ export class BookshelfView {
         });
       });
 
-      panel.querySelector('#yj-sheet-delete')?.addEventListener('click', async () => {
-        if (!window.confirm(`确定从书架删除《${book.title}》？`)) return;
-        this.closeActiveSheet();
-        await this.callbacks.onDeleteBook?.(book);
-        await this.refreshData();
-        this.render();
+      panel.querySelector('#yj-sheet-delete')?.addEventListener('click', () => {
+        this.confirmDeleteBooks([book]);
       });
     };
 
@@ -1692,6 +1840,110 @@ export class BookshelfView {
         color: var(--yj-text-primary);
         font-size: 14px;
         outline: none;
+      }
+      .yj-quick-menu-backdrop {
+        position: fixed;
+        inset: 0;
+        background: rgba(0, 0, 0, 0.28);
+        z-index: 460;
+      }
+      .yj-quick-menu {
+        position: fixed;
+        width: 224px;
+        background: var(--yj-card-bg);
+        border: 1px solid var(--yj-border);
+        border-radius: 14px;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+        padding: 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .yj-quick-menu-head {
+        padding: 6px 10px 8px;
+        border-bottom: 1px solid var(--yj-border);
+        margin-bottom: 4px;
+      }
+      .yj-quick-menu-title {
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--yj-text-primary);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .yj-quick-menu-meta {
+        font-size: 11px;
+        color: var(--yj-text-secondary);
+        margin-top: 2px;
+      }
+      .yj-quick-menu-item {
+        width: 100%;
+        text-align: left;
+        background: transparent;
+        border: none;
+        border-radius: 9px;
+        padding: 9px 10px;
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--yj-text-primary);
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .yj-quick-menu-item:active {
+        background: var(--yj-hover);
+      }
+      .yj-quick-menu-divider {
+        height: 1px;
+        background: var(--yj-border);
+        margin: 4px 6px;
+      }
+      .yj-quick-menu-item.danger {
+        color: #dc2626;
+        font-weight: 700;
+        background: rgba(220, 38, 38, 0.06);
+      }
+      .yj-quick-menu-item.danger:active {
+        background: rgba(220, 38, 38, 0.14);
+      }
+      .yj-confirm-dialog {
+        width: calc(100% - 48px);
+        max-width: 340px;
+        background: var(--yj-card-bg);
+        border: 1px solid var(--yj-border);
+        border-radius: 16px;
+        padding: 20px;
+        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.25);
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .yj-confirm-title {
+        font-size: 16px;
+        font-weight: 700;
+        color: var(--yj-text-primary);
+        line-height: 1.4;
+      }
+      .yj-confirm-desc {
+        font-size: 13px;
+        color: var(--yj-text-secondary);
+        line-height: 1.6;
+      }
+      .yj-confirm-actions {
+        display: flex;
+        gap: 10px;
+        margin-top: 4px;
+      }
+      .yj-confirm-danger-btn {
+        background: #dc2626;
+        color: #ffffff;
+        border: none;
+        border-radius: 999px;
+        font-size: 14px;
+        font-weight: 700;
+        cursor: pointer;
       }
     `;
     document.head.appendChild(style);

@@ -156,10 +156,17 @@ body {
   cursor: pointer;
   position: relative;
   transition: transform 0.2s;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .yj-book-card:active {
   transform: scale(0.97);
+}
+
+.yj-book-card.pressing {
+  transform: scale(0.95);
 }
 
 .yj-book-cover-wrapper {
@@ -177,6 +184,10 @@ body {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  pointer-events: none;
+  -webkit-user-drag: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .yj-book-cover-wrapper::after {
@@ -454,6 +465,13 @@ body {
   border-radius: 12px;
   padding: 10px 12px;
   cursor: pointer;
+  transition: transform 0.16s ease;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.yj-book-list-item.pressing {
+  transform: scale(0.97);
 }
 .yj-book-list-item.selected {
   border-color: var(--yj-primary);
@@ -468,6 +486,10 @@ body {
 }
 .yj-book-list-cover img {
   width: 100%;
+  pointer-events: none;
+  -webkit-user-drag: none;
+  user-select: none;
+  -webkit-user-select: none;
   height: 100%;
   object-fit: cover;
 }

@@ -23,7 +23,7 @@ export class NotesHubView {
   }
 
   public async refreshData(): Promise<void> {
-    this.books = await getAllBooks();
+    this.books = await getAllBooks({ includeRemoved: true });
     this.annotations = await getAllAnnotations();
   }
 
@@ -101,10 +101,11 @@ export class NotesHubView {
 
       for (const [bookId, anns] of grouped.entries()) {
         const book = this.books.find(b => b.id === bookId);
+        const isRemovedBook = !book || Boolean(book.isRemoved);
         const bookCard = document.createElement('div');
         bookCard.style.cssText = 'background: var(--yj-card-bg); border: 1px solid var(--yj-border); border-radius: 12px; padding: 16px; display:flex; flex-direction:column; gap:12px;';
         
-        let html = `<div style="font-weight: 700; font-size: 15px; border-bottom: 1px solid var(--yj-border); padding-bottom: 8px;">《${book?.title || '未知书籍'}》</div>`;
+        let html = `<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; font-weight: 700; font-size: 15px; border-bottom: 1px solid var(--yj-border); padding-bottom: 8px;"><span>《${book?.title || '未知书籍'}》</span>${isRemovedBook ? `<span style="font-size:11px; font-weight:500; color:var(--yj-text-secondary); background:var(--yj-hover); padding:2px 8px; border-radius:999px; flex-shrink:0;">已删本地文件</span>` : ''}</div>`;
 
         for (const ann of anns) {
           html += `
@@ -123,7 +124,7 @@ export class NotesHubView {
 
           html += `
               <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:4px;">
-                <button class="yj-jump-btn" data-bookid="${ann.bookId}" data-cfi="${ann.cfi}" data-section="${ann.sectionIndex}" style="background:var(--yj-primary); color:#fff; border:none; padding:4px 10px; border-radius:6px; font-size:11px; cursor:pointer;">跳转原文</button>
+                <button class="yj-jump-btn" data-bookid="${ann.bookId}" data-cfi="${ann.cfi}" data-section="${ann.sectionIndex}" style="${isRemovedBook ? 'background:var(--yj-border); color:var(--yj-text-secondary);' : 'background:var(--yj-primary); color:#fff;'} border:none; padding:4px 10px; border-radius:6px; font-size:11px; cursor:pointer;">${isRemovedBook ? '重新导入后可跳转' : '跳转原文'}</button>
                 <button class="yj-del-ann" data-id="${ann.id}" style="background:transparent; color:#E74C3C; border:none; padding:4px 8px; border-radius:6px; font-size:11px; cursor:pointer;">删除</button>
               </div>
             </div>

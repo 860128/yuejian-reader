@@ -557,7 +557,7 @@ export class ReadingStatsView {
   public async mount(): Promise<void> {
     ensureStatsStyles();
     const [books, logs, annotations, profile] = await Promise.all([
-      getAllBooks(),
+      getAllBooks({ includeRemoved: true }),
       getAllReadingLogs(),
       getAllAnnotations(),
       getUserProfile(),
@@ -1267,10 +1267,11 @@ export class ReadingStatsView {
     } else {
       for (const [bookId, secs] of selectedBookMap.entries()) {
         const book = this.books.find((b) => b.id === bookId);
-        const title = book ? `《${book.title}》` : '已移除书籍';
+        const canOpen = Boolean(book && !book.isRemoved);
+        const title = book ? `《${book.title}》${book.isRemoved ? ' · 已删文件' : ''}` : '已移除书籍';
         detailBooksHtml += `
-          <div class="yj-cal-book-row" data-bookid="${escapeHtml(bookId)}" style="display:flex; justify-content:space-between; align-items:center; font-size:13px; padding:6px 8px; border-radius:8px; background:var(--yj-card-bg); border:1px solid var(--yj-border); cursor:${book ? 'pointer' : 'default'};">
-            <span style="font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(title)}</span>
+          <div class="yj-cal-book-row" data-bookid="${escapeHtml(bookId)}" style="display:flex; justify-content:space-between; align-items:center; font-size:13px; padding:6px 8px; border-radius:8px; background:var(--yj-card-bg); border:1px solid var(--yj-border); cursor:${canOpen ? 'pointer' : 'default'};">
+            <span style="font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; ${!canOpen ? 'color:var(--yj-text-secondary);' : ''}">${escapeHtml(title)}</span>
             <span style="font-size:12px; color:var(--yj-primary); flex-shrink:0; margin-left:8px;">${formatDurationPlain(secs)}</span>
           </div>
         `;
@@ -1314,7 +1315,7 @@ export class ReadingStatsView {
       row.addEventListener('click', (e) => {
         const bookId = (e.currentTarget as HTMLElement).dataset.bookid;
         const book = this.books.find((b) => b.id === bookId);
-        if (book && this.callbacks.onOpenBook) {
+        if (book && !book.isRemoved && this.callbacks.onOpenBook) {
           this.close();
           this.callbacks.onOpenBook(book);
         }
@@ -1347,11 +1348,12 @@ export class ReadingStatsView {
         const dateStr = formatDateCn(ts);
         const statusText = isDone ? '已读完' : `在读 ${Math.round(b.progress * 100)}%`;
         const statusColor = isDone ? '#10B981' : '#2080F0';
+        const removedSuffix = b.isRemoved ? ' · 已删文件' : '';
         listHtml += `
-          <div class="yj-stats-timeline-item" data-bookid="${escapeHtml(b.id)}">
+          <div class="yj-stats-timeline-item" data-bookid="${escapeHtml(b.id)}" style="cursor:${b.isRemoved ? 'default' : 'pointer'};">
             <div style="min-width:0; flex:1;">
-              <div style="font-size:14px; font-weight:600; color:var(--yj-text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">《${escapeHtml(b.title)}》</div>
-              <div style="font-size:12px; color:var(--yj-text-secondary); margin-top:2px;">${escapeHtml(dateStr)} · ${escapeHtml(b.author || '未知作者')}</div>
+              <div style="font-size:14px; font-weight:600; color:${b.isRemoved ? 'var(--yj-text-secondary)' : 'var(--yj-text-primary)'}; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">《${escapeHtml(b.title)}》</div>
+              <div style="font-size:12px; color:var(--yj-text-secondary); margin-top:2px;">${escapeHtml(dateStr)} · ${escapeHtml(b.author || '未知作者')}${removedSuffix}</div>
             </div>
             <div style="font-size:12px; font-weight:600; color:${statusColor}; flex-shrink:0;">${statusText}</div>
           </div>
@@ -1371,7 +1373,7 @@ export class ReadingStatsView {
       item.addEventListener('click', (e) => {
         const bookId = (e.currentTarget as HTMLElement).dataset.bookid;
         const book = this.books.find((b) => b.id === bookId);
-        if (book && this.callbacks.onOpenBook) {
+        if (book && !book.isRemoved && this.callbacks.onOpenBook) {
           this.close();
           this.callbacks.onOpenBook(book);
         }
@@ -1536,9 +1538,10 @@ export class ReadingStatsView {
     } else {
       for (const b of matched) {
         const pct = Math.round((b.progress || 0) * 100);
+        const isRemoved = Boolean(b.isRemoved);
         rowsHtml += `
-          <button type="button" class="yj-sheet-book-btn" data-bookid="${escapeHtml(b.id)}" style="width:100%; padding:11px 12px; border-radius:12px; border:1px solid var(--yj-border); background:var(--yj-bg); color:var(--yj-text-primary); display:flex; justify-content:space-between; align-items:center; gap:8px; cursor:pointer; text-align:left;">
-            <span style="font-size:14px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">《${escapeHtml(b.title)}》</span>
+          <button type="button" class="yj-sheet-book-btn" data-bookid="${escapeHtml(b.id)}" style="width:100%; padding:11px 12px; border-radius:12px; border:1px solid var(--yj-border); background:var(--yj-bg); color:${isRemoved ? 'var(--yj-text-secondary)' : 'var(--yj-text-primary)'}; display:flex; justify-content:space-between; align-items:center; gap:8px; cursor:${isRemoved ? 'default' : 'pointer'}; text-align:left;">
+            <span style="font-size:14px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">《${escapeHtml(b.title)}》${isRemoved ? ' · 已删文件' : ''}</span>
             <span style="font-size:12px; color:var(--yj-primary); flex-shrink:0;">${b.isFinished || pct >= 98 ? '已读完' : `${pct}%`}</span>
           </button>
         `;
@@ -1554,8 +1557,9 @@ export class ReadingStatsView {
       btn.addEventListener('click', (e) => {
         const id = (e.currentTarget as HTMLElement).dataset.bookid;
         const book = this.books.find((b) => b.id === id);
+        if (!book || book.isRemoved) return;
         backdrop.remove();
-        if (book && this.callbacks.onOpenBook) {
+        if (this.callbacks.onOpenBook) {
           this.close();
           this.callbacks.onOpenBook(book);
         }

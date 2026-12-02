@@ -105,6 +105,13 @@ class YueJianApp {
         file,
         nativePath: ev.nativePath,
         fileSize: ev.fileSize,
+        onRestoredHistory: (restored, count) => {
+          this.showToast(
+            count > 0
+              ? `已自动恢复《${restored.title}》的 ${count} 条历史笔记与阅读进度`
+              : `已自动恢复《${restored.title}》的历史阅读进度`
+          );
+        },
       });
       await acknowledgeUpload(ev.nativePath);
       if (this.activeTab === 'shelf') {
@@ -147,8 +154,9 @@ class YueJianApp {
           onOpenWifi: () => this.openWifiModal(),
           onOpenGlobalSearch: (q) => this.openGlobalSearch(q),
           onDeleteBook: async (book) => {
-            await deleteBook(book.id);
+            await deleteBook(book.id, { keepNotes: true });
             await deleteNativeBookFile(book.nativePath);
+            this.showToast(`已删除《${book.title}》本地文件，笔记与统计已保留`);
           },
         });
       }
@@ -157,9 +165,11 @@ class YueJianApp {
       this.notesHubView = new NotesHubView(this.mainEl, {
         onJumpToAnnotation: async (bookId, cfi, sectionIndex) => {
           const book = await getBook(bookId);
-          if (book) {
-            this.openBook(book, { cfi: cfi || undefined, sectionIndex });
+          if (!book || book.isRemoved) {
+            this.showToast('该书本地文件已删除，重新导入同一本书即可自动恢复笔记并跳转');
+            return;
           }
+          this.openBook(book, { cfi: cfi || undefined, sectionIndex });
         },
       });
       await this.notesHubView.mount();
@@ -233,6 +243,7 @@ class YueJianApp {
 
     this.showToast(`正在导入 ${total} 本书到书架...`);
     let ok = 0;
+    let restoredMsg = '';
 
     for (const nf of nativeFiles) {
       if (!detectFormat(nf.fileName)) continue;
@@ -252,7 +263,17 @@ class YueJianApp {
           notesCount: 0,
         };
         const file = await loadBookFile(tempRecord);
-        await ingestBookFile({ file, nativePath: nf.nativePath, fileSize: nf.fileSize });
+        await ingestBookFile({
+          file,
+          nativePath: nf.nativePath,
+          fileSize: nf.fileSize,
+          onRestoredHistory: (restored, count) => {
+            restoredMsg =
+              count > 0
+                ? `已自动恢复《${restored.title}》的 ${count} 条历史笔记与阅读进度`
+                : `已自动恢复《${restored.title}》的历史阅读进度`;
+          },
+        });
         ok++;
       } catch (e) {
         console.warn('Import failed:', nf.fileName, e);
@@ -262,7 +283,16 @@ class YueJianApp {
     for (const wf of webFiles) {
       if (!detectFormat(wf.name)) continue;
       try {
-        await ingestBookFile({ file: wf, fileSize: wf.size });
+        await ingestBookFile({
+          file: wf,
+          fileSize: wf.size,
+          onRestoredHistory: (restored, count) => {
+            restoredMsg =
+              count > 0
+                ? `已自动恢复《${restored.title}》的 ${count} 条历史笔记与阅读进度`
+                : `已自动恢复《${restored.title}》的历史阅读进度`;
+          },
+        });
         ok++;
       } catch (e) {
         console.warn('Web import failed:', wf.name, e);
@@ -271,7 +301,7 @@ class YueJianApp {
 
     await this.bookshelfView?.refreshData();
     this.bookshelfView?.render();
-    this.showToast(`成功导入 ${ok} 本书`);
+    this.showToast(restoredMsg || `成功导入 ${ok} 本书`);
   }
 
   private openWifiModal(): void {

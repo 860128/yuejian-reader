@@ -17,7 +17,7 @@ import {
   saveReaderSettings,
 } from '../services/db';
 import { ReadingTracker } from '../services/readingTracker';
-import { loadBookFile } from '../services/nativeBridge';
+import { loadBookFile, setNativeSelectionMenuSuppressed } from '../services/nativeBridge';
 import { FoliateEngine, RelocateInfo, SelectionInfo, TocItem } from '../reader/FoliateEngine';
 import { BookSearchHit } from '../services/globalSearch';
 import { QidianOverlay } from '../reader/QidianOverlay';
@@ -85,6 +85,7 @@ export class ReaderView {
   private currentSelection: SelectionInfo | null = null;
   private touchSwipeStart: { x: number; y: number; t: number } | null = null;
   private saveProgressTimer: ReturnType<typeof setTimeout> | null = null;
+  private focusGuardAbort: AbortController | null = null;
 
   constructor(
     host: HTMLElement,
@@ -127,6 +128,7 @@ export class ReaderView {
     this.pageCurl.mount(this.stageEl);
     this.qidian.mount(this.stageEl);
     this.readingTracker.start(this.book.id);
+    this.setupNativeSelectionMenuSuppression();
     this.qidian.setTheme(this.settings.theme);
     this.qidian.setShowBadges(this.settings.showQidianBadges);
     this.qidian.setTapParagraphToComment(this.settings.tapParagraphToComment);
@@ -152,7 +154,10 @@ export class ReaderView {
       }
 
       if (this.initialJump?.cfi) {
-        await this.engine.goTo(this.initialJump.cfi);
+        const ok = await this.engine.goTo(this.initialJump.cfi);
+        if (!ok && typeof this.initialJump.sectionIndex === 'number') {
+          await this.engine.goTo(this.initialJump.sectionIndex);
+        }
       } else if (typeof this.initialJump?.sectionIndex === 'number') {
         await this.engine.goTo(this.initialJump.sectionIndex);
       }
@@ -794,9 +799,9 @@ export class ReaderView {
     const pillRect = pill.getBoundingClientRect();
     const topSpace = sel.rect.top;
     const top =
-      topSpace > pillRect.height + 16
-        ? sel.rect.top - pillRect.height - 10
-        : Math.min(window.innerHeight - pillRect.height - 16, sel.rect.bottom + 10);
+      topSpace > pillRect.height + 24
+        ? sel.rect.top - pillRect.height - 18
+        : Math.min(window.innerHeight - pillRect.height - 16, sel.rect.bottom + 18);
     const left = Math.max(
       10,
       Math.min(window.innerWidth - pillRect.width - 10, sel.rect.left + sel.rect.width / 2 - pillRect.width / 2)
@@ -1162,10 +1167,10 @@ export class ReaderView {
             row.textContent = item.label || '章节';
             row.onclick = () => {
               if (this.mangaScroll) {
-                const idx = this.engine.getToc().indexOf(item);
+                const idx = this.engine.resolveTocHrefToSectionIndex(item);
                 this.mangaScroll.goTo(Math.max(0, idx));
               } else {
-                void this.engine.goTo(item.href);
+                void this.engine.goToTocItem(item);
               }
               this.closeSheet();
               this.toggleHud(false);
@@ -1193,8 +1198,12 @@ export class ReaderView {
             `;
             itemEl.onclick = async () => {
               this.closeSheet();
-              if (ann.cfi) await this.engine.goTo(ann.cfi);
-              else await this.engine.goTo(ann.sectionIndex);
+              if (ann.cfi) {
+                const ok = await this.engine.goTo(ann.cfi);
+                if (!ok) await this.engine.goTo(ann.sectionIndex);
+              } else {
+                await this.engine.goTo(ann.sectionIndex);
+              }
             };
             body.appendChild(itemEl);
           }
@@ -1614,10 +1623,10 @@ export class ReaderView {
     if (len === 0) return;
     this.activeSearchIndex = ((index % len) + len) % len;
     const hit = this.activeSearchMatches[this.activeSearchIndex];
-    if (hit.cfi) {
-      void this.engine.goTo(hit.cfi);
+    if (this.mangaScroll) {
+      this.mangaScroll.goTo(hit.sectionIndex);
     } else {
-      void this.engine.goTo(hit.sectionIndex);
+      void this.engine.goToSearchHit(hit);
     }
     this.renderSearchStepper();
   }
@@ -1713,7 +1722,37 @@ export class ReaderView {
     this.sheetBackdropEl = null;
   }
 
+  private setupNativeSelectionMenuSuppression(): void {
+    this.focusGuardAbort?.abort();
+    const ctrl = new AbortController();
+    this.focusGuardAbort = ctrl;
+
+    const updateSuppression = () => {
+      const el = document.activeElement as HTMLElement | null;
+      const isEditable = Boolean(
+        el &&
+          (el.tagName === 'INPUT' ||
+            el.tagName === 'TEXTAREA' ||
+            el.isContentEditable)
+      );
+      void setNativeSelectionMenuSuppressed(!isEditable);
+    };
+
+    document.addEventListener('focusin', updateSuppression, { signal: ctrl.signal });
+    document.addEventListener(
+      'focusout',
+      () => {
+        setTimeout(updateSuppression, 0);
+      },
+      { signal: ctrl.signal }
+    );
+    void setNativeSelectionMenuSuppressed(true);
+  }
+
   public close(): void {
+    this.focusGuardAbort?.abort();
+    this.focusGuardAbort = null;
+    void setNativeSelectionMenuSuppressed(false);
     if (this.saveProgressTimer) clearTimeout(this.saveProgressTimer);
     void this.readingTracker.stop();
     this.finishBannerEl?.remove();

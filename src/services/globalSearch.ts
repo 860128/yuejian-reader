@@ -11,6 +11,7 @@ export interface BookSearchHit {
   matchText: string;
   excerptAfter: string;
   isAnnotation?: boolean;
+  matchOccurrence?: number;
 }
 
 export interface GlobalBookSearchResult {
@@ -45,6 +46,41 @@ async function getCfiModule(): Promise<CFIModule> {
   return cfiModulePromise;
 }
 
+function collectReadableTextNodes(root: Element): {
+  nodes: Text[];
+  offsets: number[];
+  combined: string;
+} {
+  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement;
+      if (parent) {
+        const tag = parent.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') {
+          return NodeFilter.FILTER_REJECT;
+        }
+        if (parent.closest('.yj-qidian-badge')) {
+          return NodeFilter.FILTER_REJECT;
+        }
+      }
+      return node.nodeValue && node.nodeValue.length > 0
+        ? NodeFilter.FILTER_ACCEPT
+        : NodeFilter.FILTER_SKIP;
+    },
+  });
+  const nodes: Text[] = [];
+  const offsets: number[] = [];
+  let combined = '';
+  let n = walker.nextNode();
+  while (n) {
+    offsets.push(combined.length);
+    combined += n.nodeValue ?? '';
+    nodes.push(n as Text);
+    n = walker.nextNode();
+  }
+  return { nodes, offsets, combined };
+}
+
 export function extractDocumentHits(
   doc: Document,
   sectionIndex: number,
@@ -60,33 +96,16 @@ export function extractDocumentHits(
   if (!root) return hits;
 
   const qLower = query.toLowerCase();
-  const fullText = root.textContent ?? '';
-  if (!fullText.toLowerCase().includes(qLower)) {
+  const { nodes, offsets, combined } = collectReadableTextNodes(root);
+  if (nodes.length === 0) return hits;
+
+  const combinedLower = combined.toLowerCase();
+  if (!combinedLower.includes(qLower)) {
     return hits;
   }
 
-  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const nodes: Text[] = [];
-  let n = walker.nextNode();
-  while (n) {
-    if (n.nodeValue && n.nodeValue.length > 0) {
-      nodes.push(n as Text);
-    }
-    n = walker.nextNode();
-  }
-
-  if (nodes.length === 0) return hits;
-
-  // Build cumulative offset map across text nodes so matches spanning inline tags (<em>, <span>) still work!
-  const offsets: number[] = [];
-  let combined = '';
-  for (const node of nodes) {
-    offsets.push(combined.length);
-    combined += node.nodeValue ?? '';
-  }
-
-  const combinedLower = combined.toLowerCase();
   let searchPos = 0;
+  let occurrence = 0;
 
   while (hits.length < limit) {
     const idx = combinedLower.indexOf(qLower, searchPos);
@@ -124,10 +143,77 @@ export function extractDocumentHits(
       excerptBefore,
       matchText,
       excerptAfter,
+      matchOccurrence: occurrence++,
     });
   }
 
   return hits;
+}
+
+export function findSearchHitRangeInDoc(
+  doc: Document,
+  hit: Pick<BookSearchHit, 'matchText' | 'excerptBefore' | 'excerptAfter' | 'matchOccurrence'>
+): Range | null {
+  const root = doc.body ?? doc.documentElement;
+  const query = hit.matchText;
+  if (!root || !query) return null;
+
+  const { nodes, offsets, combined } = collectReadableTextNodes(root);
+  if (nodes.length === 0) return null;
+
+  const combinedLower = combined.toLowerCase();
+  const qLower = query.toLowerCase();
+  const indices: number[] = [];
+  let pos = 0;
+  while (true) {
+    const idx = combinedLower.indexOf(qLower, pos);
+    if (idx === -1) break;
+    indices.push(idx);
+    pos = idx + qLower.length;
+  }
+  if (indices.length === 0) return null;
+
+  let chosenIdx = indices[0];
+  if (
+    typeof hit.matchOccurrence === 'number' &&
+    hit.matchOccurrence >= 0 &&
+    hit.matchOccurrence < indices.length
+  ) {
+    chosenIdx = indices[hit.matchOccurrence];
+  } else if (indices.length > 1) {
+    const cleanBefore = hit.excerptBefore.replace(/^…/, '').replace(/\s+/g, '');
+    const cleanAfter = hit.excerptAfter.replace(/…$/, '').replace(/\s+/g, '');
+    let bestScore = -1;
+    for (const idx of indices) {
+      const domBefore = combined.slice(Math.max(0, idx - 32), idx).replace(/\s+/g, '');
+      const domAfter = combined
+        .slice(idx + query.length, idx + query.length + 44)
+        .replace(/\s+/g, '');
+      let score = 0;
+      const tailBefore = cleanBefore.slice(-12);
+      const headAfter = cleanAfter.slice(0, 12);
+      if (tailBefore && domBefore.endsWith(tailBefore)) score += tailBefore.length * 2;
+      else if (cleanBefore.slice(-5) && domBefore.endsWith(cleanBefore.slice(-5))) score += 5;
+      if (headAfter && domAfter.startsWith(headAfter)) score += headAfter.length * 2;
+      else if (cleanAfter.slice(0, 5) && domAfter.startsWith(cleanAfter.slice(0, 5))) score += 5;
+      if (score > bestScore) {
+        bestScore = score;
+        chosenIdx = idx;
+      }
+    }
+  }
+
+  try {
+    const startPos = locateTextOffset(nodes, offsets, chosenIdx);
+    const endPos = locateTextOffset(nodes, offsets, chosenIdx + query.length);
+    if (!startPos || !endPos) return null;
+    const range = doc.createRange();
+    range.setStart(startPos.node, startPos.offset);
+    range.setEnd(endPos.node, endPos.offset);
+    return range;
+  } catch {
+    return null;
+  }
 }
 
 function locateTextOffset(

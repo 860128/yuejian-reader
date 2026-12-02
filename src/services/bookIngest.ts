@@ -1,7 +1,37 @@
 import { BookRecord, BookFormat } from '../types/models';
-import { saveBook, saveBookBlob } from './db';
+import { getAllBooks, getAnnotationsByBook, saveBook, saveBookBlob } from './db';
 import { makeTxtBook } from './txtBookAdapter';
 import { classifyBook, estimateWordCount } from './bookClassifier';
+
+function fnv1aFeed(bytes: Uint8Array, seed: number): number {
+  let h = seed >>> 0;
+  for (let i = 0; i < bytes.length; i++) {
+    h ^= bytes[i];
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+export async function computeBookFingerprint(file: File): Promise<string> {
+  const chunk = Math.min(65536, file.size);
+  const headBuf = new Uint8Array(await file.slice(0, chunk).arrayBuffer());
+  const tailStart = Math.max(0, file.size - chunk);
+  const tailBuf = new Uint8Array(await file.slice(tailStart, file.size).arrayBuffer());
+
+  let h1 = 0x811c9dc5;
+  h1 = fnv1aFeed(headBuf, h1);
+  h1 = fnv1aFeed(tailBuf, h1 ^ 0x9e3779b9);
+
+  let h2 = 0x01000193;
+  h2 = fnv1aFeed(tailBuf, h2);
+  h2 = fnv1aFeed(headBuf, h2 ^ file.size);
+
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}_${file.size}`;
+}
+
+function normMetaKey(s: string | undefined): string {
+  return (s || '').trim().toLowerCase();
+}
 
 export function detectFormat(fileName: string): BookFormat | null {
   const lower = fileName.toLowerCase();
@@ -145,10 +175,12 @@ export async function ingestBookFile(opts: {
   nativePath?: string;
   fileSize?: number;
   autoShelf?: boolean;
+  onRestoredHistory?: (book: BookRecord, restoredNotesCount: number) => void;
 }): Promise<BookRecord> {
-  const { file, nativePath, fileSize = file.size } = opts;
+  const { file, nativePath, fileSize = file.size, onRestoredHistory } = opts;
   const format = detectFormat(file.name) || 'epub';
   const cleanName = file.name.replace(/\.[^/.]+$/, '');
+  const contentHash = await computeBookFingerprint(file);
 
   let title = cleanName;
   let author = '本地导入';
@@ -281,35 +313,81 @@ export async function ingestBookFile(opts: {
     exactTextLength: extracted.exactTextLength,
   });
 
-  const bookId = 'book_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
+  const allBooks = await getAllBooks({ includeRemoved: true });
+  const removed = allBooks.filter((b) => b.isRemoved);
+  const archived =
+    removed.find((b) => b.contentHash && b.contentHash === contentHash) ??
+    removed.find(
+      (b) =>
+        b.format === format &&
+        ((b.fileName === file.name && b.fileSize === fileSize) ||
+          (normMetaKey(title).length > 0 &&
+            normMetaKey(b.title) === normMetaKey(title) &&
+            normMetaKey(b.author) === normMetaKey(author)))
+    );
 
-  const record: BookRecord = {
-    id: bookId,
-    title,
-    author,
-    format,
-    fileSize,
-    nativePath,
-    fileName: file.name,
-    coverDataUrl,
-    shelfIds,
-    addedAt: Date.now(),
-    lastReadAt: Date.now(),
-    progress: 0,
-    isMangaMode,
-    mangaRtl,
-    mangaBleed,
-    notesCount: 0,
-    publisher: extracted.publisher,
-    category,
-    wordCount,
-    readingSeconds: 0,
-    isFinished: false,
-  };
+  const now = Date.now();
+  let record: BookRecord;
+  let restoredNotesCount = 0;
+
+  if (archived) {
+    const existingAnns = await getAnnotationsByBook(archived.id);
+    restoredNotesCount = existingAnns.length;
+    record = {
+      ...archived,
+      title,
+      author,
+      format,
+      fileSize,
+      nativePath,
+      fileName: file.name,
+      coverDataUrl: coverDataUrl || archived.coverDataUrl,
+      shelfIds: archived.shelfIds.length > 0 ? archived.shelfIds : shelfIds,
+      category: archived.category || category,
+      publisher: extracted.publisher || archived.publisher,
+      wordCount,
+      notesCount: existingAnns.length,
+      addedAt: now,
+      lastReadAt: now,
+      isRemoved: false,
+      removedAt: undefined,
+      contentHash,
+    };
+  } else {
+    const bookId = 'book_' + now + '_' + Math.random().toString(36).substring(2, 7);
+    record = {
+      id: bookId,
+      title,
+      author,
+      format,
+      fileSize,
+      nativePath,
+      fileName: file.name,
+      coverDataUrl,
+      shelfIds,
+      addedAt: now,
+      lastReadAt: now,
+      progress: 0,
+      isMangaMode,
+      mangaRtl,
+      mangaBleed,
+      notesCount: 0,
+      publisher: extracted.publisher,
+      category,
+      wordCount,
+      readingSeconds: 0,
+      isFinished: false,
+      contentHash,
+    };
+  }
 
   await saveBook(record);
   if (!nativePath) {
-    await saveBookBlob(bookId, file);
+    await saveBookBlob(record.id, file);
+  }
+
+  if (archived && (restoredNotesCount > 0 || (archived.progress || 0) > 0 || archived.isFinished)) {
+    onRestoredHistory?.(record, restoredNotesCount);
   }
 
   return record;

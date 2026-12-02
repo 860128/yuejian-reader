@@ -35,6 +35,10 @@ export interface BookRecord {
   readingSeconds?: number;
   rating?: 'recommend' | 'ok' | 'meh';
   review?: string;
+  // v2.0.2 archived metadata (when local file is deleted while preserving notes & stats)
+  isRemoved?: boolean;
+  removedAt?: number;
+  contentHash?: string;
 }
 
 export interface ReadingDailyLog {

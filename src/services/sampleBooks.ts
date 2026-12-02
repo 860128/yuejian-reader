@@ -5,7 +5,7 @@ import { AnnotationItem, BookRecord } from '../types/models';
 
 export async function seedSampleBooksIfNeeded(): Promise<void> {
   const seeded = localStorage.getItem('yj_seeded');
-  const books = await getAllBooks();
+  const books = await getAllBooks({ includeRemoved: true });
   if (seeded === '1' || books.length > 0) return;
 
   try {

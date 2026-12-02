@@ -502,4 +502,13 @@ class YueJianNativePlugin : Plugin() {
             if (temp.exists()) temp.delete()
         }
     }
+
+    @PluginMethod
+    fun setSuppressSelectionMenu(call: PluginCall) {
+        val suppressed = call.getBoolean("suppressed") ?: false
+        (activity as? MainActivity)?.suppressReaderActionMode = suppressed
+        call.resolve(JSObject().apply {
+            put("suppressed", suppressed)
+        })
+    }
 }

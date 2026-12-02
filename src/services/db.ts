@@ -56,13 +56,16 @@ export function openDb(): Promise<IDBDatabase> {
 }
 
 // Books CRUD
-export async function getAllBooks(): Promise<BookRecord[]> {
+export async function getAllBooks(opts?: { includeRemoved?: boolean }): Promise<BookRecord[]> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction('books', 'readonly');
     const store = tx.objectStore('books');
     const req = store.getAll();
-    req.onsuccess = () => resolve(req.result || []);
+    req.onsuccess = () => {
+      const list: BookRecord[] = req.result || [];
+      resolve(opts?.includeRemoved ? list : list.filter((b) => !b.isRemoved));
+    };
     req.onerror = () => reject(req.error);
   });
 }
@@ -89,25 +92,67 @@ export async function saveBook(book: BookRecord): Promise<void> {
   });
 }
 
-export async function deleteBook(id: string): Promise<void> {
+export async function deleteBook(
+  id: string,
+  opts: { keepNotes?: boolean } = { keepNotes: true }
+): Promise<void> {
   const db = await openDb();
-  // Remove book, its annotations, and its blob in a single multi-store transaction if possible
+  const keepNotes = opts.keepNotes !== false;
   return new Promise((resolve, reject) => {
     const tx = db.transaction(['books', 'annotations', 'bookBlobs'], 'readwrite');
     tx.onerror = () => reject(tx.error);
     tx.oncomplete = () => resolve();
 
-    tx.objectStore('books').delete(id);
+    const booksStore = tx.objectStore('books');
     tx.objectStore('bookBlobs').delete(id);
-
     const annStore = tx.objectStore('annotations');
     const index = annStore.index('bookId');
-    const req = index.getAllKeys(id);
-    req.onsuccess = () => {
-      const keys = req.result;
-      for (const key of keys) {
-        annStore.delete(key);
+    const annReq = index.getAllKeys(id);
+
+    if (!keepNotes) {
+      booksStore.delete(id);
+      annReq.onsuccess = () => {
+        for (const key of annReq.result) {
+          annStore.delete(key);
+        }
+      };
+      return;
+    }
+
+    const bookReq = booksStore.get(id);
+    let bookDone = false;
+    let annDone = false;
+    let bookRecord: BookRecord | undefined;
+    let annCount = 0;
+
+    const finalize = () => {
+      if (!bookDone || !annDone || !bookRecord) return;
+      const hasHistory =
+        annCount > 0 ||
+        Boolean(bookRecord.isFinished) ||
+        (bookRecord.progress || 0) > 0 ||
+        (bookRecord.readingSeconds || 0) > 0;
+      if (hasHistory) {
+        booksStore.put({
+          ...bookRecord,
+          isRemoved: true,
+          removedAt: Date.now(),
+          nativePath: undefined,
+        });
+      } else {
+        booksStore.delete(id);
       }
+    };
+
+    bookReq.onsuccess = () => {
+      bookRecord = bookReq.result as BookRecord | undefined;
+      bookDone = true;
+      finalize();
+    };
+    annReq.onsuccess = () => {
+      annCount = annReq.result.length;
+      annDone = true;
+      finalize();
     };
   });
 }
@@ -424,7 +469,7 @@ export async function saveUserProfile(profile: UserProfile): Promise<void> {
 
 // V1 -> V2 Metadata Backfill
 export async function backfillBooksV2Metadata(): Promise<void> {
-  const books = await getAllBooks();
+  const books = await getAllBooks({ includeRemoved: true });
   for (const book of books) {
     const needsCategory = !book.category || book.category === '其他';
     const needsWordCount = typeof book.wordCount !== 'number';
@@ -499,7 +544,7 @@ export async function backfillBooksV2Metadata(): Promise<void> {
 
 // Export / Backup
 export async function exportNotesAsMarkdown(bookId?: string): Promise<string> {
-  const books = await getAllBooks();
+  const books = await getAllBooks({ includeRemoved: true });
   const annotations = await getAllAnnotations();
 
   const filteredBooks = bookId ? books.filter(b => b.id === bookId) : books;
@@ -507,13 +552,14 @@ export async function exportNotesAsMarkdown(bookId?: string): Promise<string> {
 
   for (const b of filteredBooks) {
     const bAnns = annotations.filter(a => a.bookId === b.id);
+    const removedTag = b.isRemoved ? '（本地文件已移除）' : '';
     if (bAnns.length === 0 && bookId) {
-      md += `## 《${b.title}》\n\n作者：${b.author}\n\n*暂无划线与想法*\n\n---\n\n`;
+      md += `## 《${b.title}》${removedTag}\n\n作者：${b.author}\n\n*暂无划线与想法*\n\n---\n\n`;
       continue;
     }
     if (bAnns.length === 0) continue;
 
-    md += `## 《${b.title}》\n\n- **作者**：${b.author}\n- **格式**：${b.format.toUpperCase()}\n- **划线总数**：${bAnns.length}\n\n`;
+    md += `## 《${b.title}》${removedTag}\n\n- **作者**：${b.author}\n- **格式**：${b.format.toUpperCase()}\n- **划线总数**：${bAnns.length}\n\n`;
 
     // Group by chapter
     const chapters = new Map<string, AnnotationItem[]>();
@@ -542,7 +588,7 @@ export async function exportNotesAsMarkdown(bookId?: string): Promise<string> {
 }
 
 export async function exportBackupJson(): Promise<string> {
-  const books = await getAllBooks();
+  const books = await getAllBooks({ includeRemoved: true });
   const shelves = await getAllShelves();
   const annotations = await getAllAnnotations();
   const readingLogs = await getAllReadingLogs();

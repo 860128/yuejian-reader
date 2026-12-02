@@ -475,7 +475,7 @@ export class ProfileView {
   public async refreshAndRender(): Promise<void> {
     ensureProfileStyles();
     const [books, annotations, shelves, logs, profile, settings] = await Promise.all([
-      getAllBooks(),
+      getAllBooks({ includeRemoved: true }),
       getAllAnnotations(),
       getAllShelves(),
       getAllReadingLogs(),
@@ -513,7 +513,7 @@ export class ProfileView {
       const bucket = getProgressBucket(book);
       if (book.isFinished || book.progress >= 0.98 || bucket === 'finished') {
         finishedCount += 1;
-      } else if (book.progress > 0 && !book.isFinished && book.progress < 0.98) {
+      } else if (!book.isRemoved && book.progress > 0 && !book.isFinished && book.progress < 0.98) {
         readingCount += 1;
       }
     }

@@ -920,13 +920,45 @@ export class Paginator extends HTMLElement {
     }
     async #scrollToAnchor(anchor, reason = 'anchor') {
         this.#anchor = anchor
-        const rects = uncollapse(anchor)?.getClientRects?.()
+        const target = uncollapse(anchor)
+        const rects = target?.getClientRects?.()
         // if anchor is an element or a range
         if (rects) {
             // when the start of the range is immediately after a hyphen in the
             // previous column, there is an extra zero width rect in that column
-            const rect = Array.from(rects)
+            let rect = Array.from(rects)
                 .find(r => r.width > 0 && r.height > 0) || rects[0]
+            if ((!rect || (rect.width === 0 && rect.height === 0 && rect.left === 0 && rect.top === 0))
+                && target.nodeType === 1) {
+                const box = target.getBoundingClientRect?.()
+                if (box && (box.left !== 0 || box.top !== 0 || box.width > 0 || box.height > 0)) {
+                    rect = box
+                } else if (target.ownerDocument?.body) {
+                    const doc = target.ownerDocument
+                    const walker = doc.createTreeWalker(
+                        doc.body,
+                        NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+                    )
+                    walker.currentNode = target
+                    for (let i = 0; i < 40; i++) {
+                        const n = walker.nextNode()
+                        if (!n) break
+                        if (n.nodeType === 3 && !n.nodeValue?.trim()) continue
+                        let nRect = null
+                        if (n.nodeType === 3) {
+                            const r = doc.createRange()
+                            r.selectNodeContents(n)
+                            nRect = Array.from(r.getClientRects()).find(x => x.width > 0 && x.height > 0) || r.getBoundingClientRect()
+                        } else if (n.nodeType === 1) {
+                            nRect = n.getBoundingClientRect?.()
+                        }
+                        if (nRect && (nRect.width > 0 || nRect.height > 0)) {
+                            rect = nRect
+                            break
+                        }
+                    }
+                }
+            }
             if (!rect) return
             await this.#scrollToRect(rect, reason)
             return
@@ -994,8 +1026,15 @@ export class Paginator extends HTMLElement {
             }))
             this.#view = view
         }
-        await this.scrollToAnchor((typeof anchor === 'function'
-            ? anchor(this.#view.document) : anchor) ?? 0, select)
+        let resolvedAnchor = 0
+        try {
+            resolvedAnchor = (typeof anchor === 'function'
+                ? anchor(this.#view.document) : anchor) ?? 0
+        } catch (e) {
+            console.warn('Anchor resolution failed, falling back to 0:', e)
+            resolvedAnchor = 0
+        }
+        await this.scrollToAnchor(resolvedAnchor, select)
         if (hasFocus) this.focusView()
     }
     #canGoToIndex(index) {
@@ -1020,9 +1059,14 @@ export class Paginator extends HTMLElement {
         }
     }
     async goTo(target) {
+        let waited = 0
+        while (this.#locked && waited < 300) {
+            await wait(30)
+            waited += 30
+        }
         if (this.#locked) return
         const resolved = await target
-        if (this.#canGoToIndex(resolved.index)) return this.#goTo(resolved)
+        if (resolved && this.#canGoToIndex(resolved.index)) return this.#goTo(resolved)
     }
     #scrollPrev(distance) {
         if (!this.#view) return true
@@ -1060,14 +1104,17 @@ export class Paginator extends HTMLElement {
     async #turnPage(dir, distance) {
         if (this.#locked) return
         this.#locked = true
-        const prev = dir === -1
-        const shouldGo = await (prev ? this.#scrollPrev(distance) : this.#scrollNext(distance))
-        if (shouldGo) await this.#goTo({
-            index: this.#adjacentIndex(dir),
-            anchor: prev ? () => 1 : () => 0,
-        })
-        if (shouldGo || !this.hasAttribute('animated')) await wait(100)
-        this.#locked = false
+        try {
+            const prev = dir === -1
+            const shouldGo = await (prev ? this.#scrollPrev(distance) : this.#scrollNext(distance))
+            if (shouldGo) await this.#goTo({
+                index: this.#adjacentIndex(dir),
+                anchor: prev ? () => 1 : () => 0,
+            })
+            if (shouldGo || !this.hasAttribute('animated')) await wait(100)
+        } finally {
+            this.#locked = false
+        }
     }
     prev(distance) {
         return this.#turnPage(-1, distance)

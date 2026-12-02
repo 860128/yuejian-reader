@@ -14,6 +14,7 @@ export interface YueJianNativeInterface {
   deleteBookFile(options: { nativePath: string }): Promise<{ deleted: boolean }>;
   listPendingUploads(): Promise<{ uploads: BookUploadedEvent[] }>;
   acknowledgeUpload(options: { nativePath: string }): Promise<void>;
+  setSuppressSelectionMenu(options: { suppressed: boolean }): Promise<{ suppressed: boolean }>;
   addListener(
     eventName: 'bookUploaded',
     listenerFunc: (event: BookUploadedEvent) => void
@@ -182,4 +183,15 @@ export async function deleteNativeBookFile(nativePath?: string): Promise<void> {
     return;
   }
   await YueJianNative.deleteBookFile({ nativePath });
+}
+
+export async function setNativeSelectionMenuSuppressed(suppressed: boolean): Promise<void> {
+  if (!isNativeAndroid()) {
+    return;
+  }
+  try {
+    await YueJianNative.setSuppressSelectionMenu({ suppressed });
+  } catch {
+    // ignore
+  }
 }
