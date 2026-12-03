@@ -1,5 +1,6 @@
 import { BookRecord, BookFormat } from '../types/models';
 import { getAllBooks, getAnnotationsByBook, saveBook, saveBookBlob } from './db';
+import { deleteNativeBookFile } from './nativeBridge';
 import { makeTxtBook } from './txtBookAdapter';
 import { classifyBook, estimateWordCount, isLikelyMangaVolume } from './bookClassifier';
 
@@ -387,6 +388,7 @@ export async function ingestBookFile(opts: {
       lastReadAt: now,
       isRemoved: false,
       removedAt: undefined,
+      fileKept: undefined,
       contentHash,
     };
   } else {
@@ -418,6 +420,9 @@ export async function ingestBookFile(opts: {
   }
 
   await saveBook(record);
+  if (archived?.nativePath && nativePath && archived.nativePath !== nativePath) {
+    void deleteNativeBookFile(archived.nativePath).catch(() => {});
+  }
   if (!nativePath) {
     await saveBookBlob(record.id, file);
   }

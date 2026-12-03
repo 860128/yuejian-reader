@@ -38,6 +38,7 @@ export interface BookRecord {
   // v2.0.2 archived metadata (when local file is deleted while preserving notes & stats)
   isRemoved?: boolean;
   removedAt?: number;
+  fileKept?: boolean;
   contentHash?: string;
 }
 

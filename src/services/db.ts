@@ -94,22 +94,25 @@ export async function saveBook(book: BookRecord): Promise<void> {
 
 export async function deleteBook(
   id: string,
-  opts: { keepNotes?: boolean } = { keepNotes: true }
+  opts: { keepNotes?: boolean; keepFile?: boolean } = { keepNotes: true, keepFile: false }
 ): Promise<void> {
   const db = await openDb();
   const keepNotes = opts.keepNotes !== false;
+  const keepFile = Boolean(opts.keepFile);
   return new Promise((resolve, reject) => {
     const tx = db.transaction(['books', 'annotations', 'bookBlobs'], 'readwrite');
     tx.onerror = () => reject(tx.error);
     tx.oncomplete = () => resolve();
 
     const booksStore = tx.objectStore('books');
-    tx.objectStore('bookBlobs').delete(id);
+    if (!keepFile) {
+      tx.objectStore('bookBlobs').delete(id);
+    }
     const annStore = tx.objectStore('annotations');
     const index = annStore.index('bookId');
     const annReq = index.getAllKeys(id);
 
-    if (!keepNotes) {
+    if (!keepNotes && !keepFile) {
       booksStore.delete(id);
       annReq.onsuccess = () => {
         for (const key of annReq.result) {
@@ -127,6 +130,15 @@ export async function deleteBook(
 
     const finalize = () => {
       if (!bookDone || !annDone || !bookRecord) return;
+      if (keepFile) {
+        booksStore.put({
+          ...bookRecord,
+          isRemoved: true,
+          removedAt: Date.now(),
+          fileKept: true,
+        });
+        return;
+      }
       const hasHistory =
         annCount > 0 ||
         Boolean(bookRecord.isFinished) ||
@@ -137,6 +149,7 @@ export async function deleteBook(
           ...bookRecord,
           isRemoved: true,
           removedAt: Date.now(),
+          fileKept: false,
           nativePath: undefined,
         });
       } else {
@@ -153,6 +166,29 @@ export async function deleteBook(
       annCount = annReq.result.length;
       annDone = true;
       finalize();
+    };
+  });
+}
+
+export async function restoreBookToShelf(id: string): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('books', 'readwrite');
+    tx.onerror = () => reject(tx.error);
+    tx.oncomplete = () => resolve();
+    const store = tx.objectStore('books');
+    const req = store.get(id);
+    req.onsuccess = () => {
+      const book = req.result as BookRecord | undefined;
+      if (book) {
+        store.put({
+          ...book,
+          isRemoved: false,
+          removedAt: undefined,
+          fileKept: undefined,
+          lastReadAt: Date.now(),
+        });
+      }
     };
   });
 }

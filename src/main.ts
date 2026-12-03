@@ -7,6 +7,7 @@ import {
   deleteBook,
   getBook,
   getReaderSettings,
+  restoreBookToShelf,
 } from './services/db';
 import { ingestBookFile, detectFormat } from './services/bookIngest';
 import { seedSampleBooksIfNeeded } from './services/sampleBooks';
@@ -153,10 +154,19 @@ class YueJianApp {
           onImportLocal: () => void this.handleImportLocal(),
           onOpenWifi: () => this.openWifiModal(),
           onOpenGlobalSearch: (q) => this.openGlobalSearch(q),
-          onDeleteBook: async (book) => {
-            await deleteBook(book.id, { keepNotes: true });
-            await deleteNativeBookFile(book.nativePath);
-            this.showToast(`已删除《${book.title}》本地文件，笔记与统计已保留`);
+          onDeleteBook: async (book, opts) => {
+            const keepFile = Boolean(opts?.keepFile);
+            await deleteBook(book.id, { keepNotes: true, keepFile });
+            if (!keepFile) {
+              await deleteNativeBookFile(book.nativePath);
+              this.showToast(`已删除《${book.title}》应用内本地副本，笔记与统计已保留`);
+            } else {
+              this.showToast(`已将《${book.title}》移出书架，本地文件与笔记均已保留`);
+            }
+          },
+          onRestoreBook: async (book) => {
+            await restoreBookToShelf(book.id);
+            this.showToast(`已将《${book.title}》重新放回书架`);
           },
         });
       }
@@ -165,7 +175,7 @@ class YueJianApp {
       this.notesHubView = new NotesHubView(this.mainEl, {
         onJumpToAnnotation: async (bookId, cfi, sectionIndex) => {
           const book = await getBook(bookId);
-          if (!book || book.isRemoved) {
+          if (!book || (book.isRemoved && !book.fileKept)) {
             this.showToast('该书本地文件已删除，重新导入同一本书即可自动恢复笔记并跳转');
             return;
           }

@@ -16,11 +16,12 @@ export interface BookshelfCallbacks {
   onImportLocal?: () => void;
   onOpenWifi?: () => void;
   onOpenGlobalSearch?: (initialQuery?: string) => void;
-  onDeleteBook?: (book: BookRecord) => Promise<void> | void;
+  onDeleteBook?: (book: BookRecord, opts?: { keepFile?: boolean }) => Promise<void> | void;
+  onRestoreBook?: (book: BookRecord) => Promise<void> | void;
 }
 
 interface SubViewState {
-  type: 'progress' | 'category' | 'shelf';
+  type: 'progress' | 'category' | 'shelf' | 'removed';
   id: string;
   title: string;
 }
@@ -44,6 +45,7 @@ const PROGRESS_BUCKETS: ReadonlyArray<{ id: ProgressBucket; title: string }> = [
 export class BookshelfView {
   private container: HTMLElement;
   private books: BookRecord[] = [];
+  private removedKeptBooks: BookRecord[] = [];
   private shelves: ShelfGroup[] = [];
   private activeTab: BookshelfSortTab = 'default';
   private subView: SubViewState | null = null;
@@ -72,8 +74,16 @@ export class BookshelfView {
   }
 
   public async refreshData(): Promise<void> {
-    const [books, shelves] = await Promise.all([getAllBooks(), getAllShelves()]);
-    this.books = books.sort((a, b) => (b.lastReadAt || b.addedAt) - (a.lastReadAt || a.addedAt));
+    const [allBooks, shelves] = await Promise.all([
+      getAllBooks({ includeRemoved: true }),
+      getAllShelves(),
+    ]);
+    this.books = allBooks
+      .filter((b) => !b.isRemoved)
+      .sort((a, b) => (b.lastReadAt || b.addedAt) - (a.lastReadAt || a.addedAt));
+    this.removedKeptBooks = allBooks
+      .filter((b) => Boolean(b.isRemoved && b.fileKept))
+      .sort((a, b) => (b.removedAt || 0) - (a.removedAt || 0));
     this.shelves = shelves.sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt);
   }
 
@@ -322,6 +332,7 @@ export class BookshelfView {
         <button type="button" id="yj-batch-select-all" class="yj-small-btn">${allSelected ? '取消全选' : '全选'}</button>
         <button type="button" id="yj-batch-finish" class="yj-small-btn">标记读完</button>
         <button type="button" id="yj-batch-move" class="yj-small-btn">移至书单</button>
+        ${this.subView?.type !== 'removed' ? `<button type="button" id="yj-batch-remove" class="yj-small-btn">移出书架</button>` : ''}
         <button type="button" id="yj-batch-delete" class="yj-small-btn danger">删除</button>
       </div>
     `;
@@ -346,8 +357,12 @@ export class BookshelfView {
       this.openBatchMoveShelfSheet();
     });
 
+    batchBar.querySelector('#yj-batch-remove')?.addEventListener('click', () => {
+      this.handleBatchDelete('removeFromShelf');
+    });
+
     batchBar.querySelector('#yj-batch-delete')?.addEventListener('click', () => {
-      void this.handleBatchDelete();
+      this.handleBatchDelete('deleteFile');
     });
   }
 
@@ -373,7 +388,17 @@ export class BookshelfView {
 
     if (this.subView) {
       const books = this.getVisibleBookList();
-      this.renderBookCollection(stage, books, '该分组暂无书籍');
+      if (this.subView.type === 'removed') {
+        const banner = document.createElement('div');
+        banner.style.cssText =
+          'margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; background: var(--yj-surface); border: 1px solid var(--yj-border); font-size: 12px; line-height: 1.5; color: var(--yj-text-secondary);';
+        banner.textContent =
+          '以下书籍已从主书架隐藏（假删除），本地书籍文件、笔记与统计仍保留。可直接点开阅读，或长按 / 点击「···」放回书架。';
+        stage.appendChild(banner);
+        this.renderBookCollection(stage, books, '暂无已移出书架的书籍');
+      } else {
+        this.renderBookCollection(stage, books, '该分组暂无书籍');
+      }
       return;
     }
 
@@ -404,6 +429,9 @@ export class BookshelfView {
     let list: BookRecord[];
     if (this.subView) {
       const { type, id } = this.subView;
+      if (type === 'removed') {
+        return [...this.removedKeptBooks];
+      }
       if (type === 'progress') {
         list = this.books.filter((b) => {
           const bucket = getProgressBucket(b);
@@ -668,7 +696,20 @@ export class BookshelfView {
       ? `${(book.fileSize / 1024 / 1024).toFixed(1)} MB`
       : `${Math.max(1, Math.round(book.fileSize / 1024))} KB`;
 
-    menu.innerHTML = `
+    const isSoftRemoved = Boolean(book.isRemoved && book.fileKept);
+    menu.innerHTML = isSoftRemoved
+      ? `
+      <div class="yj-quick-menu-head">
+        <div class="yj-quick-menu-title">${escapeHtml(book.title)}</div>
+        <div class="yj-quick-menu-meta">${escapeHtml((book.isMangaMode ? '漫画' : book.format).toUpperCase())} · ${escapeHtml(sizeText)} · 已移出书架</div>
+      </div>
+      <button type="button" class="yj-quick-menu-item" id="yj-qm-restore">↩️ 放回书架</button>
+      <button type="button" class="yj-quick-menu-item" id="yj-qm-open">📖 直接打开阅读</button>
+      <button type="button" class="yj-quick-menu-item" id="yj-qm-details">🏷️ 查看详情</button>
+      <div class="yj-quick-menu-divider"></div>
+      <button type="button" class="yj-quick-menu-item danger" id="yj-qm-delete">🗑️ 彻底删除本地书籍</button>
+    `
+      : `
       <div class="yj-quick-menu-head">
         <div class="yj-quick-menu-title">${escapeHtml(book.title)}</div>
         <div class="yj-quick-menu-meta">${escapeHtml((book.isMangaMode ? '漫画' : book.format).toUpperCase())} · ${escapeHtml(sizeText)}</div>
@@ -678,6 +719,7 @@ export class BookshelfView {
       <button type="button" class="yj-quick-menu-item" id="yj-qm-details">🏷️ 详情、分类与书单</button>
       <div class="yj-quick-menu-divider"></div>
       <button type="button" class="yj-quick-menu-item danger" id="yj-qm-delete">🗑️ 删除本地书籍</button>
+      <button type="button" class="yj-quick-menu-item" id="yj-qm-remove-shelf">📤 移出书架（保留文件）</button>
     `;
 
     backdrop.appendChild(menu);
@@ -704,6 +746,16 @@ export class BookshelfView {
       if (e.target === backdrop) this.closeActiveSheet();
     };
 
+    menu.querySelector('#yj-qm-restore')?.addEventListener('click', async () => {
+      this.closeActiveSheet();
+      await this.callbacks.onRestoreBook?.(book);
+      await this.refreshData();
+      if (this.subView?.type === 'removed' && this.removedKeptBooks.length === 0) {
+        this.subView = null;
+      }
+      this.render();
+    });
+
     menu.querySelector('#yj-qm-open')?.addEventListener('click', () => {
       this.closeActiveSheet();
       this.callbacks.onOpenBook?.(book);
@@ -727,11 +779,19 @@ export class BookshelfView {
 
     menu.querySelector('#yj-qm-delete')?.addEventListener('click', () => {
       this.closeActiveSheet();
-      this.confirmDeleteBooks([book]);
+      this.confirmDeleteBooks([book], 'deleteFile');
+    });
+
+    menu.querySelector('#yj-qm-remove-shelf')?.addEventListener('click', () => {
+      this.closeActiveSheet();
+      this.confirmDeleteBooks([book], 'removeFromShelf');
     });
   }
 
-  private confirmDeleteBooks(books: BookRecord[]): void {
+  private confirmDeleteBooks(
+    books: BookRecord[],
+    mode: 'deleteFile' | 'removeFromShelf' = 'deleteFile'
+  ): void {
     if (books.length === 0) return;
     this.closeActiveSheet();
 
@@ -740,10 +800,18 @@ export class BookshelfView {
       ? `${(totalBytes / 1024 / 1024).toFixed(1)} MB`
       : `${Math.max(1, Math.round(totalBytes / 1024))} KB`;
 
-    const titleText =
-      books.length === 1
-        ? `删除本地《${escapeHtml(books[0].title)}》？`
+    const isSoftRemove = mode === 'removeFromShelf';
+    const titleText = isSoftRemove
+      ? books.length === 1
+        ? `将《${escapeHtml(books[0].title)}》移出书架？`
+        : `将选中的 ${books.length} 本书移出书架？`
+      : books.length === 1
+        ? `删除《${escapeHtml(books[0].title)}》本地副本？`
         : `删除选中的 ${books.length} 本本地书籍？`;
+
+    const descHtml = isSoftRemove
+      ? '仅从主书架隐藏（假删除），<b>不会删除本地书籍文件</b>，笔记与阅读统计也会保留；随时可在「书单 → 已移出书架」一键放回书架，或重新导入时自动恢复。'
+      : `将删除本应用内保存的书籍文件以释放约 <b>${escapeHtml(totalSizeText)}</b> 空间（不会影响手机原文件夹里的外部原文件）；你的划线、本章说笔记与历史阅读时长统计会自动保留，日后重新导入同一本书时会自动恢复笔记。`;
 
     const backdrop = document.createElement('div');
     backdrop.className = 'yj-sheet-backdrop';
@@ -754,12 +822,10 @@ export class BookshelfView {
     dialog.className = 'yj-confirm-dialog';
     dialog.innerHTML = `
       <div class="yj-confirm-title">${titleText}</div>
-      <div class="yj-confirm-desc">
-        将彻底删除手机中的本地书籍文件以释放约 <b>${escapeHtml(totalSizeText)}</b> 空间；你的划线、本章说笔记与历史阅读时长统计会自动保留，日后重新导入同一本书时会自动恢复笔记。
-      </div>
+      <div class="yj-confirm-desc">${descHtml}</div>
       <div class="yj-confirm-actions">
         <button type="button" class="yj-pill-btn-outline" id="yj-del-cancel" style="flex:1; padding:10px 12px;">取消</button>
-        <button type="button" class="yj-confirm-danger-btn" id="yj-del-confirm" style="flex:1; padding:10px 12px;">确认删除</button>
+        <button type="button" class="${isSoftRemove ? 'yj-pill-btn-primary' : 'yj-confirm-danger-btn'}" id="yj-del-confirm" style="flex:1; padding:10px 12px;">${isSoftRemove ? '确认移出' : '确认删除'}</button>
       </div>
     `;
 
@@ -777,11 +843,14 @@ export class BookshelfView {
     dialog.querySelector('#yj-del-confirm')?.addEventListener('click', async () => {
       this.closeActiveSheet();
       for (const b of books) {
-        await this.callbacks.onDeleteBook?.(b);
+        await this.callbacks.onDeleteBook?.(b, { keepFile: isSoftRemove });
       }
       this.selectedBookIds.clear();
       this.isBatchMode = false;
       await this.refreshData();
+      if (this.subView?.type === 'removed' && this.removedKeptBooks.length === 0) {
+        this.subView = null;
+      }
       this.render();
     });
   }
@@ -882,6 +951,19 @@ export class BookshelfView {
           books: list,
           onClick: () => {
             this.subView = { type: 'shelf', id: shelf.id, title: shelf.name };
+            this.render();
+          },
+        }),
+      );
+    }
+
+    if (this.removedKeptBooks.length > 0) {
+      grid.appendChild(
+        this.createStackCard({
+          title: '已移出书架',
+          books: this.removedKeptBooks,
+          onClick: () => {
+            this.subView = { type: 'removed', id: 'removed', title: '已移出书架' };
             this.render();
           },
         }),
@@ -996,10 +1078,11 @@ export class BookshelfView {
     this.render();
   }
 
-  private handleBatchDelete(): void {
-    const selected = this.books.filter((b) => this.selectedBookIds.has(b.id));
+  private handleBatchDelete(mode: 'deleteFile' | 'removeFromShelf' = 'deleteFile'): void {
+    const pool = this.subView?.type === 'removed' ? this.removedKeptBooks : this.books;
+    const selected = pool.filter((b) => this.selectedBookIds.has(b.id));
     if (selected.length === 0) return;
-    this.confirmDeleteBooks(selected);
+    this.confirmDeleteBooks(selected, mode);
   }
 
   private openBatchMoveShelfSheet(): void {
@@ -1217,7 +1300,13 @@ export class BookshelfView {
             </div>
           </div>
 
-          <button type="button" id="yj-sheet-delete" class="yj-wr-sheet-delete-btn">🗑️ 从书架删除</button>
+          ${
+            book.isRemoved && book.fileKept
+              ? `<button type="button" id="yj-sheet-restore" class="yj-wr-sheet-soft-btn">↩️ 放回书架</button>
+                 <button type="button" id="yj-sheet-delete" class="yj-wr-sheet-delete-btn">🗑️ 彻底删除本地书籍</button>`
+              : `<button type="button" id="yj-sheet-delete" class="yj-wr-sheet-delete-btn">🗑️ 删除本地书籍（释放应用空间）</button>
+                 <button type="button" id="yj-sheet-remove-shelf" class="yj-wr-sheet-soft-btn">📤 移出书架（仅隐藏，保留本地文件）</button>`
+          }
         </div>
       `;
 
@@ -1295,8 +1384,22 @@ export class BookshelfView {
         });
       });
 
+      panel.querySelector('#yj-sheet-restore')?.addEventListener('click', async () => {
+        this.closeActiveSheet();
+        await this.callbacks.onRestoreBook?.(book);
+        await this.refreshData();
+        if (this.subView?.type === 'removed' && this.removedKeptBooks.length === 0) {
+          this.subView = null;
+        }
+        this.render();
+      });
+
+      panel.querySelector('#yj-sheet-remove-shelf')?.addEventListener('click', () => {
+        this.confirmDeleteBooks([book], 'removeFromShelf');
+      });
+
       panel.querySelector('#yj-sheet-delete')?.addEventListener('click', () => {
-        this.confirmDeleteBooks([book]);
+        this.confirmDeleteBooks([book], 'deleteFile');
       });
     };
 
@@ -1851,6 +1954,18 @@ export class BookshelfView {
         border: 1px solid #fecaca;
         background: rgba(220, 38, 38, 0.06);
         color: #dc2626;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .yj-wr-sheet-soft-btn {
+        margin-top: 8px;
+        width: 100%;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid var(--yj-border);
+        background: var(--yj-surface);
+        color: var(--yj-text-primary);
         font-size: 13px;
         font-weight: 600;
         cursor: pointer;
