@@ -19,6 +19,8 @@ interface InteractiveCurlState {
   dir: 'next' | 'prev';
   x: number;
   y: number;
+  smoothX: number;
+  smoothY: number;
   paperTheme: CurlPaperTheme;
 }
 
@@ -53,8 +55,21 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-function easeOutCubic(t: number): number {
-  return 1 - Math.pow(1 - t, 3);
+function easeInOutSine(t: number): number {
+  return -(Math.cos(Math.PI * clamp(t, 0, 1)) - 1) / 2;
+}
+
+function easeInOutCubic(t: number): number {
+  const x = clamp(t, 0, 1);
+  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+}
+
+function easeWeReadTurn(t: number): number {
+  return 0.65 * easeInOutSine(t) + 0.35 * easeInOutCubic(t);
+}
+
+function easeSoftOut(t: number): number {
+  return 1 - Math.pow(1 - clamp(t, 0, 1), 2.4);
 }
 
 function isTransparentColor(color: string): boolean {
@@ -816,7 +831,7 @@ export class PageCurlEngine {
     frontCanvas: HTMLCanvasElement,
     dir: 'next' | 'prev',
     paperTheme: CurlPaperTheme,
-    durationMs = 340
+    durationMs = 480
   ): Promise<void> {
     this.cancel();
 
@@ -826,10 +841,10 @@ export class PageCurlEngine {
       return Promise.resolve();
     }
 
-    const startX = dir === 'next' ? W * 0.92 : W * 0.08;
+    const startX = dir === 'next' ? W * 0.985 : W * 0.015;
     const endX = dir === 'next' ? -W * 1.12 : W * 2.12;
-    const startY = H * 0.78;
-    const endY = H * 0.68;
+    const startY = H * 0.72;
+    const endY = H * 0.66;
 
     return new Promise<void>((resolve) => {
       this.#activeResolve = resolve;
@@ -840,10 +855,10 @@ export class PageCurlEngine {
 
       const step = (now: number) => {
         const rawT = clamp((now - startTime) / durationMs, 0, 1);
-        const eased = easeOutCubic(rawT);
+        const eased = easeWeReadTurn(rawT);
 
         const x = startX + (endX - startX) * eased;
-        const arcLift = Math.sin(eased * Math.PI) * (-H * 0.06);
+        const arcLift = Math.sin(eased * Math.PI) * (-H * 0.045);
         const y = startY + (endY - startY) * eased + arcLift;
 
         this.#renderCurlInternal(frontCanvas, dir, x, y, paperTheme, true);
@@ -875,6 +890,8 @@ export class PageCurlEngine {
       dir,
       x: startX,
       y: startY,
+      smoothX: startX,
+      smoothY: startY,
       paperTheme,
     };
     this.renderCurlFrame(frontCanvas, dir, startX, startY, paperTheme);
@@ -883,12 +900,14 @@ export class PageCurlEngine {
   updateInteractiveTurn(x: number, y: number): void {
     const state = this.#interactiveState;
     if (!state) return;
-    state.x = x;
-    state.y = y;
-    this.renderCurlFrame(state.frontCanvas, state.dir, x, y, state.paperTheme);
+    state.smoothX += (x - state.smoothX) * 0.55;
+    state.smoothY += (y - state.smoothY) * 0.45;
+    state.x = state.smoothX;
+    state.y = state.smoothY;
+    this.renderCurlFrame(state.frontCanvas, state.dir, state.smoothX, state.smoothY, state.paperTheme);
   }
 
-  finishInteractiveTurn(commit: boolean): Promise<void> {
+  finishInteractiveTurn(commit: boolean, releaseVelocity = 0): Promise<void> {
     const state = this.#interactiveState;
     this.#interactiveState = null;
 
@@ -897,7 +916,7 @@ export class PageCurlEngine {
       return Promise.resolve();
     }
 
-    const { frontCanvas, dir, x: startX, y: startY, paperTheme } = state;
+    const { frontCanvas, dir, smoothX: startX, smoothY: startY, paperTheme } = state;
     const { W, H } = this.#getStageMetrics(frontCanvas);
 
     const clampedStartX =
@@ -914,12 +933,13 @@ export class PageCurlEngine {
       endX = dir === 'next' ? -W * 1.12 : W * 2.12;
       endY = clamp(clampedStartY, H * 0.15, H * 0.85);
       const remaining = Math.abs(endX - clampedStartX) / Math.max(1, W * 2.12);
-      durationMs = Math.max(130, Math.min(300, Math.round(remaining * 320)));
+      const velocityFactor = clamp(1 - Math.max(0, releaseVelocity) * 0.22, 0.68, 1.0);
+      durationMs = Math.round(clamp(remaining * 520 * velocityFactor, 260, 480));
     } else {
       endX = dir === 'next' ? W : 0;
       endY = this.#computeCornerY(clampedStartY, H);
       const returnDist = Math.abs(endX - clampedStartX) / Math.max(1, W);
-      durationMs = Math.max(110, Math.min(240, Math.round(returnDist * 260)));
+      durationMs = Math.round(clamp(returnDist * 380, 200, 340));
     }
 
     return new Promise<void>((resolve) => {
@@ -928,7 +948,7 @@ export class PageCurlEngine {
 
       const step = (now: number) => {
         const rawT = clamp((now - startTime) / durationMs, 0, 1);
-        const eased = easeOutCubic(rawT);
+        const eased = easeSoftOut(rawT);
 
         const x = clampedStartX + (endX - clampedStartX) * eased;
         const y = clampedStartY + (endY - clampedStartY) * eased;

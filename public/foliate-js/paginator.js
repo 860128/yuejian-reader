@@ -16,6 +16,8 @@ const debounce = (f, wait, immediate) => {
 
 const lerp = (min, max, x) => x * (max - min) + min
 const easeOutQuad = x => 1 - (1 - x) * (1 - x)
+const easeOutCubic = x => 1 - Math.pow(1 - x, 3)
+const easeInOutSine = x => -(Math.cos(Math.PI * x) - 1) / 2
 const animate = (a, b, duration, ease, render) => new Promise(resolve => {
     let start
     const step = now => {
@@ -807,10 +809,10 @@ export class Paginator extends HTMLElement {
         const { start, end, pages, size } = this
         const min = Math.abs(offset) - a
         const max = Math.abs(offset) + b
-        const d = velocity * (this.#rtl ? -size : size)
+        const rawProj = isNaN(velocity) ? 0 : Math.max(-0.55, Math.min(0.55, velocity * 0.32))
+        const d = rawProj * (this.#rtl ? -size : size)
         const page = Math.floor(
-            Math.max(min, Math.min(max, (start + end) / 2
-                + (isNaN(d) ? 0 : d))) / size)
+            Math.max(min, Math.min(max, (start + end) / 2 + d)) / size)
 
         this.#scrollToPage(page, 'snap').then(() => {
             const dir = page <= 0 ? -1 : page >= pages - 1 ? 1 : null
@@ -821,14 +823,16 @@ export class Paginator extends HTMLElement {
         })
     }
     #onTouchStart(e) {
+        if (this.hasAttribute('data-external-touch')) return
         const touch = e.changedTouches[0]
         this.#touchState = {
             x: touch?.screenX, y: touch?.screenY,
             t: e.timeStamp,
-            vx: 0, xy: 0,
+            vx: 0, vy: 0,
         }
     }
     #onTouchMove(e) {
+        if (this.hasAttribute('data-external-touch')) return
         const state = this.#touchState
         if (state.pinched) return
         state.pinched = globalThis.visualViewport.scale > 1
@@ -845,12 +849,17 @@ export class Paginator extends HTMLElement {
         state.x = x
         state.y = y
         state.t = e.timeStamp
-        state.vx = dx / dt
-        state.vy = dy / dt
+        if (dt > 0) {
+            const instVx = dx / dt
+            const instVy = dy / dt
+            state.vx = state.vx * 0.5 + instVx * 0.5
+            state.vy = state.vy * 0.5 + instVy * 0.5
+        }
         this.#touchScrolled = true
         this.scrollBy(dx, dy)
     }
     #onTouchEnd() {
+        if (this.hasAttribute('data-external-touch')) return
         this.#touchScrolled = false
         if (this.scrolled) return
 
@@ -899,7 +908,8 @@ export class Paginator extends HTMLElement {
         // FIXME: vertical-rl only, not -lr
         if (this.scrolled && this.#vertical) offset = -offset
         if ((reason === 'snap' || smooth) && this.hasAttribute('animated')) return animate(
-            element[scrollProp], offset, 300, easeOutQuad,
+            element[scrollProp], offset, reason === 'snap' ? 400 : 440,
+            reason === 'snap' ? easeOutCubic : easeInOutSine,
             x => element[scrollProp] = x,
         ).then(() => {
             this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
