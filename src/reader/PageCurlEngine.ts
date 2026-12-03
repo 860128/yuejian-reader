@@ -253,8 +253,28 @@ export class PageCurlEngine {
   #svgCache = new WeakMap<Document, HTMLImageElement>();
   #blobUrls = new Set<string>();
   #rafId: number | null = null;
+  #fallbackTimer: ReturnType<typeof setTimeout> | null = null;
   #activeResolve: (() => void) | null = null;
   #interactiveState: InteractiveCurlState | null = null;
+
+  isActive(): boolean {
+    return Boolean(
+      this.#rafId !== null ||
+        this.#interactiveState !== null ||
+        (this.#overlayCanvas && this.#overlayCanvas.style.display !== 'none')
+    );
+  }
+
+  #clearTimers(): void {
+    if (this.#rafId !== null) {
+      cancelAnimationFrame(this.#rafId);
+      this.#rafId = null;
+    }
+    if (this.#fallbackTimer !== null) {
+      clearTimeout(this.#fallbackTimer);
+      this.#fallbackTimer = null;
+    }
+  }
 
   mount(stageEl: HTMLElement): void {
     if (this.#overlayCanvas && this.#stageEl === stageEl) {
@@ -849,11 +869,29 @@ export class PageCurlEngine {
     return new Promise<void>((resolve) => {
       this.#activeResolve = resolve;
       const startTime = performance.now();
+      let finished = false;
+
+      const complete = () => {
+        if (finished) return;
+        finished = true;
+        this.#clearTimers();
+        this.#activeResolve = null;
+        this.#hideOverlay();
+        resolve();
+      };
 
       // Paint first frame synchronously so canvas is immediately visible
-      this.#renderCurlInternal(frontCanvas, dir, startX, startY, paperTheme, true);
+      try {
+        this.#renderCurlInternal(frontCanvas, dir, startX, startY, paperTheme, true);
+      } catch {
+        complete();
+        return;
+      }
+
+      this.#fallbackTimer = setTimeout(complete, durationMs + 160);
 
       const step = (now: number) => {
+        if (finished) return;
         const rawT = clamp((now - startTime) / durationMs, 0, 1);
         const eased = easeWeReadTurn(rawT);
 
@@ -861,15 +899,17 @@ export class PageCurlEngine {
         const arcLift = Math.sin(eased * Math.PI) * (-H * 0.045);
         const y = startY + (endY - startY) * eased + arcLift;
 
-        this.#renderCurlInternal(frontCanvas, dir, x, y, paperTheme, true);
+        try {
+          this.#renderCurlInternal(frontCanvas, dir, x, y, paperTheme, true);
+        } catch {
+          complete();
+          return;
+        }
 
         if (rawT < 1) {
           this.#rafId = requestAnimationFrame(step);
         } else {
-          this.#rafId = null;
-          this.#activeResolve = null;
-          this.#hideOverlay();
-          resolve();
+          complete();
         }
       };
 
@@ -945,23 +985,38 @@ export class PageCurlEngine {
     return new Promise<void>((resolve) => {
       this.#activeResolve = resolve;
       const startTime = performance.now();
+      let finished = false;
+
+      const complete = () => {
+        if (finished) return;
+        finished = true;
+        this.#clearTimers();
+        this.#activeResolve = null;
+        this.#hideOverlay();
+        resolve();
+      };
+
+      this.#fallbackTimer = setTimeout(complete, durationMs + 160);
 
       const step = (now: number) => {
+        if (finished) return;
         const rawT = clamp((now - startTime) / durationMs, 0, 1);
         const eased = easeSoftOut(rawT);
 
         const x = clampedStartX + (endX - clampedStartX) * eased;
         const y = clampedStartY + (endY - clampedStartY) * eased;
 
-        this.#renderCurlInternal(frontCanvas, dir, x, y, paperTheme, true);
+        try {
+          this.#renderCurlInternal(frontCanvas, dir, x, y, paperTheme, true);
+        } catch {
+          complete();
+          return;
+        }
 
         if (rawT < 1) {
           this.#rafId = requestAnimationFrame(step);
         } else {
-          this.#rafId = null;
-          this.#activeResolve = null;
-          this.#hideOverlay();
-          resolve();
+          complete();
         }
       };
 
@@ -970,10 +1025,7 @@ export class PageCurlEngine {
   }
 
   cancel(): void {
-    if (this.#rafId !== null) {
-      cancelAnimationFrame(this.#rafId);
-      this.#rafId = null;
-    }
+    this.#clearTimers();
     this.#interactiveState = null;
     if (this.#activeResolve) {
       const resolve = this.#activeResolve;

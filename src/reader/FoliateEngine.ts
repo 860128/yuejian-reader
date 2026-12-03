@@ -65,6 +65,10 @@ export interface RendererContent {
 
 export interface FoliateRendererElement extends HTMLElement {
   rtl?: boolean;
+  readonly page?: number;
+  readonly pages?: number;
+  readonly atStart?: boolean;
+  readonly atEnd?: boolean;
   getContents(): RendererContent[];
   setStyles?(styles: string | [string, string]): void;
   goTo(target: unknown): Promise<void>;
@@ -711,6 +715,28 @@ export class FoliateEngine {
 
   async next(): Promise<void> {
     await this.#view?.next();
+  }
+
+  canTurn(dir: 'next' | 'prev'): boolean {
+    const renderer = this.#view?.renderer;
+    if (!renderer) return false;
+    if (this.isFixedLayout()) {
+      const idx = this.#lastRelocateInfo?.index ?? 0;
+      const total = this.getSectionCount();
+      return dir === 'prev' ? idx > 0 : total === 0 || idx < total - 1;
+    }
+    return dir === 'prev' ? !renderer.atStart : !renderer.atEnd;
+  }
+
+  willCrossSection(dir: 'next' | 'prev'): boolean {
+    if (this.isFixedLayout()) return true;
+    const renderer = this.#view?.renderer;
+    const page = renderer?.page;
+    const pages = renderer?.pages;
+    if (typeof page !== 'number' || typeof pages !== 'number' || pages <= 2) {
+      return true;
+    }
+    return dir === 'next' ? page >= pages - 2 : page <= 1;
   }
 
   async goTo(

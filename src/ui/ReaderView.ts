@@ -76,6 +76,24 @@ export class ReaderView {
 
   private hudVisible = false;
   private isCurling = false;
+  private activeCurl: {
+    sourceDoc: Document | null;
+    visualDir: 'next' | 'prev';
+    logicalDir: 'next' | 'prev';
+    startScreenX: number;
+    startScreenY: number;
+    dragAnchorScreenX: number;
+    startRelY: number;
+    prevMoveScreenX: number;
+    prevMoveT: number;
+    lastScreenX: number;
+    lastScreenY: number;
+    lastMoveT: number;
+    navPromise: Promise<void>;
+    finalizing: boolean;
+  } | null = null;
+  private curlLockedAt = 0;
+  private curlSafetyAbort: AbortController | null = null;
   private docCurlAborts = new Map<Document, AbortController>();
   private currentRelocate: RelocateInfo = {
     fraction: 0,
@@ -325,6 +343,9 @@ export class ReaderView {
   }
 
   private handleDocLoad(doc: Document): void {
+    if (this.activeCurl && this.activeCurl.sourceDoc !== doc) {
+      void this.finalizeActiveCurl(true, 0.35);
+    }
     this.manga.attachDocument(doc);
     this.pageCurl.precacheDocumentSvg(doc);
     this.attachCurlTouchToDoc(doc);
@@ -425,6 +446,14 @@ export class ReaderView {
 
   private handleStageTap(clientX: number, _clientY: number): void {
     this.readingTracker.notifyActivity();
+    if (
+      this.isCurling &&
+      !this.activeCurl &&
+      this.curlLockedAt > 0 &&
+      Date.now() - this.curlLockedAt > 1500
+    ) {
+      this.forceResetCurl();
+    }
     if (this.manga.isZoomed() || this.isCurling) return;
     if (this.currentSelection) {
       this.engine.clearSelection();
@@ -485,6 +514,80 @@ export class ReaderView {
     });
   }
 
+  private forceResetCurl(): void {
+    this.activeCurl = null;
+    this.pageCurl.cancel();
+    this.isCurling = false;
+    this.curlLockedAt = 0;
+  }
+
+  private computeVirtualCurlTip(
+    screenX: number,
+    screenY: number,
+    startRelY: number,
+    startScreenY: number,
+    dragAnchorScreenX: number,
+    visualDir: 'next' | 'prev'
+  ): { curlX: number; curlY: number } {
+    const stageRect = this.stageEl.getBoundingClientRect();
+    const W = Math.max(1, stageRect.width || this.stageEl.clientWidth || window.innerWidth);
+    const H = Math.max(1, stageRect.height || this.stageEl.clientHeight || window.innerHeight);
+    const relDx = screenX - dragAnchorScreenX;
+    const relY = startRelY + (screenY - startScreenY);
+    const curlX =
+      visualDir === 'next'
+        ? Math.max(-W * 0.85, Math.min(W * 0.99, W + relDx * 1.08))
+        : Math.min(W * 1.85, Math.max(2, relDx * 1.08));
+    const dampedY = H * 0.65 + (relY - H * 0.65) * 0.45;
+    const curlY = Math.max(H * 0.2, Math.min(H * 0.88, dampedY));
+    return { curlX, curlY };
+  }
+
+  private async finalizeActiveCurl(forceCommit?: boolean, overrideVelocity?: number): Promise<void> {
+    const session = this.activeCurl;
+    if (!session || session.finalizing) return;
+    session.finalizing = true;
+    this.activeCurl = null;
+
+    const dx = session.lastScreenX - session.startScreenX;
+    const pausedBeforeLift = Date.now() - session.lastMoveT > 80;
+    const recentDt = Math.max(8, session.lastMoveT - session.prevMoveT);
+    const signedVel =
+      typeof overrideVelocity === 'number'
+        ? session.visualDir === 'next'
+          ? -Math.abs(overrideVelocity)
+          : Math.abs(overrideVelocity)
+        : pausedBeforeLift
+          ? 0
+          : Math.max(-2.5, Math.min(2.5, (session.lastScreenX - session.prevMoveScreenX) / recentDt));
+    const stageW = Math.max(1, this.stageEl.clientWidth || window.innerWidth);
+    const distThreshold = Math.min(52, stageW * 0.12);
+    const isSameDir = session.visualDir === 'next' ? dx < 0 : dx > 0;
+    const isReversing = session.visualDir === 'next' ? signedVel > 0.15 : signedVel < -0.15;
+    const absDx = Math.abs(dx);
+    const releaseVelocity = Math.abs(signedVel);
+    const commit =
+      forceCommit !== undefined
+        ? forceCommit
+        : isSameDir &&
+          !isReversing &&
+          (absDx > distThreshold || (absDx > 18 && releaseVelocity > 0.22));
+
+    try {
+      await this.pageCurl.finishInteractiveTurn(commit, releaseVelocity);
+      if (!commit) {
+        await Promise.race([session.navPromise, new Promise<void>((r) => setTimeout(r, 1200))]);
+        if (session.logicalDir === 'next') await this.engine.prev().catch(() => {});
+        else await this.engine.next().catch(() => {});
+      }
+    } catch {
+      this.pageCurl.cancel();
+    } finally {
+      this.isCurling = false;
+      this.curlLockedAt = 0;
+    }
+  }
+
   private async turnPageWithAnimation(logicalDir: 'next' | 'prev'): Promise<void> {
     if (this.mangaScroll) {
       if (logicalDir === 'next') this.mangaScroll.scrollNext();
@@ -498,8 +601,10 @@ export class ReaderView {
       return;
     }
 
+    if (!this.engine.canTurn(logicalDir)) return;
     if (this.isCurling) return;
     this.isCurling = true;
+    this.curlLockedAt = Date.now();
 
     try {
       const frontCanvas = this.captureSnapshotForCurl();
@@ -523,19 +628,43 @@ export class ReaderView {
         paperTheme
       );
 
-      if (logicalDir === 'next') {
-        await this.engine.next();
-      } else {
-        await this.engine.prev();
-      }
+      await Promise.race([
+        (logicalDir === 'next' ? this.engine.next() : this.engine.prev()).catch(() => {}),
+        new Promise<void>((r) => setTimeout(r, 2500)),
+      ]);
       await this.pageCurl.playAutoTurn(frontCanvas, visualDir, paperTheme, 480);
+    } catch {
+      this.pageCurl.cancel();
     } finally {
+      if (this.pageCurl.isActive()) {
+        this.pageCurl.cancel();
+      }
       this.isCurling = false;
+      this.curlLockedAt = 0;
     }
   }
 
   private bindStageTouchGestures(): void {
-    this.attachCurlTouchTarget(this.stageEl, null);
+    this.curlSafetyAbort?.abort();
+    const safetyCtrl = new AbortController();
+    this.curlSafetyAbort = safetyCtrl;
+
+    window.addEventListener(
+      'blur',
+      () => {
+        if (this.activeCurl || this.isCurling) this.forceResetCurl();
+      },
+      { signal: safetyCtrl.signal }
+    );
+    document.addEventListener(
+      'visibilitychange',
+      () => {
+        if (document.hidden && (this.activeCurl || this.isCurling)) this.forceResetCurl();
+      },
+      { signal: safetyCtrl.signal }
+    );
+
+    this.attachCurlTouchTarget(this.stageEl, null, safetyCtrl.signal);
   }
 
   private attachCurlTouchToDoc(doc: Document): void {
@@ -547,41 +676,38 @@ export class ReaderView {
   }
 
   private attachCurlTouchTarget(target: EventTarget, doc: Document | null, signal?: AbortSignal): void {
-    let startHostX = 0;
-    let startHostY = 0;
+    let startScreenX = 0;
+    let startScreenY = 0;
     let startTime = 0;
-    let dragAnchorX = 0;
-    let prevMoveX = 0;
+    let dragAnchorScreenX = 0;
+    let startRelY = 0;
+    let prevMoveScreenX = 0;
     let prevMoveT = 0;
-    let lastHostX = 0;
-    let lastHostY = 0;
+    let lastScreenX = 0;
+    let lastScreenY = 0;
     let lastMoveT = 0;
     let dragMode: 'none' | 'curl' | 'ignore' = 'none';
-    let dragVisualDir: 'next' | 'prev' = 'next';
-    let dragLogicalDir: 'next' | 'prev' = 'next';
 
     const toHostCoords = (touch: Touch): { x: number; y: number } => {
       if (!doc) return { x: touch.clientX, y: touch.clientY };
       return this.engine.toHostPoint(doc, touch.clientX, touch.clientY);
     };
 
-    const computeVirtualCurlTip = (ptX: number, ptY: number): { curlX: number; curlY: number } => {
-      const stageRect = this.stageEl.getBoundingClientRect();
-      const W = Math.max(1, stageRect.width || this.stageEl.clientWidth || window.innerWidth);
-      const H = Math.max(1, stageRect.height || this.stageEl.clientHeight || window.innerHeight);
-      const relDx = ptX - dragAnchorX;
-      const relY = ptY - stageRect.top;
-      const curlX =
-        dragVisualDir === 'next'
-          ? Math.min(W * 0.99, W + relDx * 1.08)
-          : Math.max(2, relDx * 1.08);
-      const dampedY = H * 0.65 + (relY - H * 0.65) * 0.45;
-      const curlY = Math.max(H * 0.2, Math.min(H * 0.88, dampedY));
-      return { curlX, curlY };
-    };
-
     const onTouchStart = (rawEvent: Event) => {
       const e = rawEvent as TouchEvent;
+      if (e.touches.length === 1 && this.activeCurl) {
+        void this.finalizeActiveCurl();
+        dragMode = 'ignore';
+        return;
+      }
+      if (
+        this.isCurling &&
+        !this.activeCurl &&
+        this.curlLockedAt > 0 &&
+        Date.now() - this.curlLockedAt > 1500
+      ) {
+        this.forceResetCurl();
+      }
       if (
         e.touches.length !== 1 ||
         this.manga.isZoomed() ||
@@ -592,35 +718,77 @@ export class ReaderView {
         dragMode = 'ignore';
         return;
       }
-      const pt = toHostCoords(e.touches[0]);
-      startHostX = pt.x;
-      startHostY = pt.y;
-      dragAnchorX = pt.x;
-      prevMoveX = pt.x;
-      lastHostX = pt.x;
-      lastHostY = pt.y;
+      const touch = e.touches[0];
+      const hostPt = toHostCoords(touch);
+      const stageRect = this.stageEl.getBoundingClientRect();
+      startScreenX = touch.screenX;
+      startScreenY = touch.screenY;
+      dragAnchorScreenX = touch.screenX;
+      startRelY = hostPt.y - stageRect.top;
+      prevMoveScreenX = touch.screenX;
+      lastScreenX = touch.screenX;
+      lastScreenY = touch.screenY;
       startTime = Date.now();
       prevMoveT = startTime;
       lastMoveT = startTime;
       dragMode = 'none';
-      this.touchSwipeStart = { x: pt.x, y: pt.y, t: startTime };
+      this.touchSwipeStart = { x: touch.screenX, y: touch.screenY, t: startTime };
     };
 
     const onTouchMove = (rawEvent: Event) => {
       const e = rawEvent as TouchEvent;
+      if (dragMode === 'curl') {
+        if (e.touches.length !== 1 || this.manga.isZoomed() || this.mangaScroll) {
+          dragMode = 'ignore';
+          void this.finalizeActiveCurl();
+          return;
+        }
+        const session = this.activeCurl;
+        if (!session || session.sourceDoc !== doc || session.finalizing) {
+          dragMode = 'ignore';
+          return;
+        }
+        const touch = e.touches[0];
+        const now = Date.now();
+        prevMoveScreenX = lastScreenX;
+        prevMoveT = lastMoveT;
+        lastScreenX = touch.screenX;
+        lastScreenY = touch.screenY;
+        lastMoveT = now;
+
+        session.prevMoveScreenX = prevMoveScreenX;
+        session.prevMoveT = prevMoveT;
+        session.lastScreenX = lastScreenX;
+        session.lastScreenY = lastScreenY;
+        session.lastMoveT = now;
+
+        if (e.cancelable) e.preventDefault();
+        if (doc) e.stopPropagation();
+        const { curlX, curlY } = this.computeVirtualCurlTip(
+          touch.screenX,
+          touch.screenY,
+          session.startRelY,
+          session.startScreenY,
+          session.dragAnchorScreenX,
+          session.visualDir
+        );
+        this.pageCurl.updateInteractiveTurn(curlX, curlY);
+        return;
+      }
+
       if (dragMode === 'ignore' || e.touches.length !== 1 || this.manga.isZoomed() || this.mangaScroll) {
         return;
       }
 
-      const pt = toHostCoords(e.touches[0]);
+      const touch = e.touches[0];
       const now = Date.now();
-      prevMoveX = lastHostX;
+      prevMoveScreenX = lastScreenX;
       prevMoveT = lastMoveT;
-      lastHostX = pt.x;
-      lastHostY = pt.y;
+      lastScreenX = touch.screenX;
+      lastScreenY = touch.screenY;
       lastMoveT = now;
-      const dx = pt.x - startHostX;
-      const dy = pt.y - startHostY;
+      const dx = touch.screenX - startScreenX;
+      const dy = touch.screenY - startScreenY;
 
       if (dragMode === 'none') {
         const activeSel = doc?.getSelection()?.toString().trim() ?? '';
@@ -633,38 +801,75 @@ export class ReaderView {
           return;
         }
         if (this.settings.pageTurnMode === 'curl' && Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.25) {
-          dragMode = 'curl';
-          dragAnchorX = pt.x;
-          prevMoveX = pt.x;
-          prevMoveT = now;
-          this.isCurling = true;
-          dragVisualDir = dx < 0 ? 'next' : 'prev';
+          const dragVisualDir: 'next' | 'prev' = dx < 0 ? 'next' : 'prev';
           const rtl = Boolean(this.book.isMangaMode && this.book.mangaRtl);
-          dragLogicalDir = rtl
+          const dragLogicalDir: 'next' | 'prev' = rtl
             ? dragVisualDir === 'next'
               ? 'prev'
               : 'next'
             : dragVisualDir;
 
-          const frontCanvas = this.captureSnapshotForCurl();
-          const { paperTheme } = this.getThemeColorsForCurl();
-          const { curlX, curlY } = computeVirtualCurlTip(pt.x, pt.y);
+          if (!this.engine.canTurn(dragLogicalDir)) {
+            dragMode = 'ignore';
+            return;
+          }
 
-          if (dragLogicalDir === 'next') void this.engine.next();
-          else void this.engine.prev();
+          if (this.engine.willCrossSection(dragLogicalDir)) {
+            dragMode = 'ignore';
+            if (e.cancelable) e.preventDefault();
+            if (doc) e.stopPropagation();
+            void this.turnPageWithAnimation(dragLogicalDir);
+            return;
+          }
 
-          this.pageCurl.beginInteractiveTurn(frontCanvas, dragVisualDir, curlX, curlY, paperTheme);
-          if (e.cancelable) e.preventDefault();
-          if (doc) e.stopPropagation();
+          dragMode = 'curl';
+          dragAnchorScreenX = touch.screenX;
+          prevMoveScreenX = touch.screenX;
+          prevMoveT = now;
+          this.isCurling = true;
+          this.curlLockedAt = now;
+
+          try {
+            const frontCanvas = this.captureSnapshotForCurl();
+            const { paperTheme } = this.getThemeColorsForCurl();
+            const { curlX, curlY } = this.computeVirtualCurlTip(
+              touch.screenX,
+              touch.screenY,
+              startRelY,
+              startScreenY,
+              dragAnchorScreenX,
+              dragVisualDir
+            );
+
+            const navPromise = (
+              dragLogicalDir === 'next' ? this.engine.next() : this.engine.prev()
+            ).catch(() => {});
+
+            this.activeCurl = {
+              sourceDoc: doc,
+              visualDir: dragVisualDir,
+              logicalDir: dragLogicalDir,
+              startScreenX,
+              startScreenY,
+              dragAnchorScreenX,
+              startRelY,
+              prevMoveScreenX: touch.screenX,
+              prevMoveT: now,
+              lastScreenX: touch.screenX,
+              lastScreenY: touch.screenY,
+              lastMoveT: now,
+              navPromise,
+              finalizing: false,
+            };
+
+            this.pageCurl.beginInteractiveTurn(frontCanvas, dragVisualDir, curlX, curlY, paperTheme);
+            if (e.cancelable) e.preventDefault();
+            if (doc) e.stopPropagation();
+          } catch {
+            this.forceResetCurl();
+            dragMode = 'ignore';
+          }
         }
-        return;
-      }
-
-      if (dragMode === 'curl') {
-        if (e.cancelable) e.preventDefault();
-        if (doc) e.stopPropagation();
-        const { curlX, curlY } = computeVirtualCurlTip(pt.x, pt.y);
-        this.pageCurl.updateInteractiveTurn(curlX, curlY);
       }
     };
 
@@ -674,29 +879,7 @@ export class ReaderView {
         if (e.cancelable) e.preventDefault();
         if (doc) e.stopPropagation();
         dragMode = 'ignore';
-        const dx = lastHostX - startHostX;
-        const pausedBeforeLift = Date.now() - lastMoveT > 80;
-        const recentDt = Math.max(8, lastMoveT - prevMoveT);
-        const signedVel = pausedBeforeLift
-          ? 0
-          : Math.max(-2.5, Math.min(2.5, (lastHostX - prevMoveX) / recentDt));
-        const stageW = Math.max(1, this.stageEl.clientWidth || window.innerWidth);
-        const distThreshold = Math.min(52, stageW * 0.12);
-        const isSameDir = dragVisualDir === 'next' ? dx < 0 : dx > 0;
-        const isReversing = dragVisualDir === 'next' ? signedVel > 0.15 : signedVel < -0.15;
-        const absDx = Math.abs(dx);
-        const releaseVelocity = Math.abs(signedVel);
-        const commit =
-          isSameDir &&
-          !isReversing &&
-          (absDx > distThreshold || (absDx > 18 && releaseVelocity > 0.22));
-        void this.pageCurl.finishInteractiveTurn(commit, releaseVelocity).then(async () => {
-          if (!commit) {
-            if (dragLogicalDir === 'next') await this.engine.prev();
-            else await this.engine.next();
-          }
-          this.isCurling = false;
-        });
+        void this.finalizeActiveCurl(rawEvent.type === 'touchcancel' ? false : undefined);
         return;
       }
 
@@ -708,9 +891,9 @@ export class ReaderView {
         this.settings.flow === 'paginated' &&
         this.settings.pageTurnMode === 'none'
       ) {
-        const pt = toHostCoords(e.changedTouches[0]);
-        const dx = pt.x - this.touchSwipeStart.x;
-        const dy = pt.y - this.touchSwipeStart.y;
+        const touch = e.changedTouches[0];
+        const dx = touch.screenX - this.touchSwipeStart.x;
+        const dy = touch.screenY - this.touchSwipeStart.y;
         const dt = Date.now() - this.touchSwipeStart.t;
         if (dt < 450 && Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
           const rtl = Boolean(this.book.isMangaMode && this.book.mangaRtl);
@@ -733,8 +916,7 @@ export class ReaderView {
     const book = this.engine.view?.book as unknown as FoliateBookLike | undefined;
     if (!book || !Array.isArray(book.sections) || book.sections.length === 0) return;
 
-    this.pageCurl.cancel();
-    this.isCurling = false;
+    this.forceResetCurl();
     this.viewportEl.style.display = 'none';
 
     if (!this.mangaScrollHostEl) {
@@ -1545,6 +1727,7 @@ export class ReaderView {
 
       panel.querySelectorAll('.yj-turnmode-btn').forEach((btn) => {
         btn.addEventListener('click', async () => {
+          this.forceResetCurl();
           const mode = (btn as HTMLElement).dataset.mode as 'curl' | 'slide' | 'none' | 'scrolled';
           if (mode === 'scrolled') {
             if (this.engine.isFixedLayout() || this.book.isMangaMode) {
@@ -1821,6 +2004,9 @@ export class ReaderView {
     this.finishBannerEl = null;
     for (const ctrl of this.docCurlAborts.values()) ctrl.abort();
     this.docCurlAborts.clear();
+    this.curlSafetyAbort?.abort();
+    this.curlSafetyAbort = null;
+    this.forceResetCurl();
     this.spreadModal?.hide();
     this.spreadModal = null;
     this.pageCurl.destroy();
