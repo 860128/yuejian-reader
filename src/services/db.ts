@@ -323,7 +323,7 @@ export async function getReaderSettings(): Promise<ReaderSettings> {
     const req = store.get('reader');
     req.onsuccess = () => {
       if (req.result && req.result.value) {
-        resolve({ ...DEFAULT_READER_SETTINGS, ...req.result.value });
+        resolve({ ...DEFAULT_READER_SETTINGS, ...req.result.value, tapParagraphToComment: false });
       } else {
         resolve(DEFAULT_READER_SETTINGS);
       }

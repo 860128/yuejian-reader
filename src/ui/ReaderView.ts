@@ -213,7 +213,7 @@ export class ReaderView {
       <div style="display:flex; align-items:center; gap:6px;">
         <button id="yj-rd-finish" class="yj-icon-btn ${this.book.isFinished ? 'active' : ''}" title="标记读完">${this.book.isFinished ? '✓ 已读完' : '读完'}</button>
         <button id="yj-rd-search" class="yj-icon-btn" title="书内搜索">🔍</button>
-        <button id="yj-rd-para-mode" class="yj-icon-btn ${this.settings.tapParagraphToComment ? 'active' : ''}" title="点按段落写段评">段评</button>
+        <button id="yj-rd-para-mode" class="yj-icon-btn ${this.settings.showQidianBadges ? 'active' : ''}" title="显示/隐藏段尾本章说气泡">段评</button>
       </div>
     `;
 
@@ -258,9 +258,9 @@ export class ReaderView {
     this.topHudEl.querySelector('#yj-rd-finish')?.addEventListener('click', () => void this.toggleFinishedState());
     this.topHudEl.querySelector('#yj-rd-search')?.addEventListener('click', () => this.openSearchSheet());
     this.topHudEl.querySelector('#yj-rd-para-mode')?.addEventListener('click', async (e) => {
-      this.settings.tapParagraphToComment = !this.settings.tapParagraphToComment;
-      (e.currentTarget as HTMLElement).classList.toggle('active', this.settings.tapParagraphToComment);
-      this.qidian.setTapParagraphToComment(this.settings.tapParagraphToComment);
+      this.settings.showQidianBadges = !this.settings.showQidianBadges;
+      (e.currentTarget as HTMLElement).classList.toggle('active', this.settings.showQidianBadges);
+      this.qidian.setShowBadges(this.settings.showQidianBadges);
       await saveReaderSettings(this.settings);
     });
 
@@ -1445,11 +1445,6 @@ export class ReaderView {
             <span>显示起点式「本章说」段尾气泡</span>
             <input id="yj-s-badges" type="checkbox" ${this.settings.showQidianBadges ? 'checked' : ''} style="width:20px;height:20px;accent-color:var(--yj-primary);" />
           </label>
-
-          <label style="display:flex; justify-content:space-between; align-items:center;">
-            <span>点按任意段落即可快速写段评</span>
-            <input id="yj-s-tap-para" type="checkbox" ${this.settings.tapParagraphToComment ? 'checked' : ''} style="width:20px;height:20px;accent-color:var(--yj-primary);" />
-          </label>
         </div>
       `;
 
@@ -1512,13 +1507,7 @@ export class ReaderView {
       panel.querySelector('#yj-s-badges')?.addEventListener('change', async (e) => {
         this.settings.showQidianBadges = (e.target as HTMLInputElement).checked;
         this.qidian.setShowBadges(this.settings.showQidianBadges);
-        await saveReaderSettings(this.settings);
-      });
-
-      panel.querySelector('#yj-s-tap-para')?.addEventListener('change', async (e) => {
-        this.settings.tapParagraphToComment = (e.target as HTMLInputElement).checked;
-        this.qidian.setTapParagraphToComment(this.settings.tapParagraphToComment);
-        this.topHudEl.querySelector('#yj-rd-para-mode')?.classList.toggle('active', this.settings.tapParagraphToComment);
+        this.topHudEl.querySelector('#yj-rd-para-mode')?.classList.toggle('active', this.settings.showQidianBadges);
         await saveReaderSettings(this.settings);
       });
     };

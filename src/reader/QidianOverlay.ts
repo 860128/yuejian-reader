@@ -275,29 +275,7 @@ export class QidianOverlay {
       }
     }
 
-    if (!this.#tapParagraphToComment || this.#engine.isFixedLayout()) {
-      return false;
-    }
-
-    const view = this.#engine.view;
-    if (!view) return false;
-
-    const para = target.closest('p');
-    if (!para) return false;
-
-    const text = para.textContent?.trim() ?? '';
-    if (!text) return false;
-
-    try {
-      const range = doc.createRange();
-      range.selectNodeContents(para);
-      const cfi = view.getCFI(index, range);
-      if (!cfi) return false;
-      this.#callbacks.onOpenParagraphComment?.(cfi, index, text);
-      return true;
-    } catch {
-      return false;
-    }
+    return false;
   }
 
   setTheme(theme: ReaderSettings['theme']): void {
@@ -312,8 +290,8 @@ export class QidianOverlay {
     this.renderBadges();
   }
 
-  setTapParagraphToComment(enabled: boolean): void {
-    this.#tapParagraphToComment = enabled;
+  setTapParagraphToComment(_enabled: boolean): void {
+    this.#tapParagraphToComment = false;
   }
 
   setAnnotations(annotations: AnnotationItem[]): void {
