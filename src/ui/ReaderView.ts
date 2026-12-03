@@ -676,11 +676,19 @@ export class ReaderView {
         const dx = lastHostX - startHostX;
         const pausedBeforeLift = Date.now() - lastMoveT > 80;
         const recentDt = Math.max(8, lastMoveT - prevMoveT);
-        const releaseVelocity = pausedBeforeLift
+        const signedVel = pausedBeforeLift
           ? 0
-          : Math.min(2.5, Math.abs(lastHostX - prevMoveX) / recentDt);
+          : Math.max(-2.5, Math.min(2.5, (lastHostX - prevMoveX) / recentDt));
         const stageW = Math.max(1, this.stageEl.clientWidth || window.innerWidth);
-        const commit = Math.abs(dx) > stageW * 0.24 || releaseVelocity > 0.55;
+        const distThreshold = Math.min(52, stageW * 0.12);
+        const isSameDir = dragVisualDir === 'next' ? dx < 0 : dx > 0;
+        const isReversing = dragVisualDir === 'next' ? signedVel > 0.15 : signedVel < -0.15;
+        const absDx = Math.abs(dx);
+        const releaseVelocity = Math.abs(signedVel);
+        const commit =
+          isSameDir &&
+          !isReversing &&
+          (absDx > distThreshold || (absDx > 18 && releaseVelocity > 0.22));
         void this.pageCurl.finishInteractiveTurn(commit, releaseVelocity).then(async () => {
           if (!commit) {
             if (dragLogicalDir === 'next') await this.engine.prev();

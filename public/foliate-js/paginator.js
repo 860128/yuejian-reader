@@ -807,15 +807,30 @@ export class Paginator extends HTMLElement {
             element[scrollProp] + delta))
     }
     snap(vx, vy) {
-        const velocity = this.#vertical ? vy : vx
+        const rawVel = this.#vertical ? vy : vx
         const [offset, a, b] = this.#scrollBounds
-        const { start, end, pages, size } = this
-        const min = Math.abs(offset) - a
-        const max = Math.abs(offset) + b
-        const rawProj = isNaN(velocity) ? 0 : Math.max(-0.45, Math.min(0.45, velocity * 0.28))
-        const d = rawProj * (this.#rtl ? -size : size)
-        const page = Math.floor(
-            Math.max(min, Math.min(max, (start + end) / 2 + d)) / size)
+        const { start, pages, size } = this
+        const safeSize = Math.max(1, size)
+        const minPage = Math.max(0, Math.round((Math.abs(offset) - a) / safeSize))
+        const maxPage = Math.min(Math.max(0, pages - 1), Math.round((Math.abs(offset) + b) / safeSize))
+        const originStart = this.#touchState?.originStart ?? Math.abs(offset)
+        const originPage = this.#touchState?.originPage ?? Math.round(originStart / safeSize)
+        const forwardDelta = start - originStart
+        const forwardVel = (!this.#vertical && this.#rtl ? -rawVel : rawVel) || 0
+
+        const distThreshold = Math.min(52, safeSize * 0.12)
+        const isReversing =
+            (forwardDelta > 0 && forwardVel < -0.15) ||
+            (forwardDelta < 0 && forwardVel > 0.15)
+
+        let page = originPage
+        if (!isReversing && (
+            Math.abs(forwardDelta) > distThreshold ||
+            (Math.abs(forwardDelta) > 18 && Math.abs(forwardVel) > 0.22 && (forwardDelta * forwardVel > 0))
+        )) {
+            page = originPage + (forwardDelta > 0 ? 1 : -1)
+        }
+        page = Math.max(minPage, Math.min(maxPage, page))
 
         this.#scrollToPage(page, 'snap').then(() => {
             const dir = page <= 0 ? -1 : page >= pages - 1 ? 1 : null
@@ -833,10 +848,13 @@ export class Paginator extends HTMLElement {
             x: touch?.screenX, y: touch?.screenY,
             t: e.timeStamp,
             vx: 0, vy: 0,
+            originPage: this.page,
+            originStart: this.start,
         }
     }
     #onTouchMove(e) {
         if (this.hasAttribute('data-external-touch')) return
+        if (this.#view?.document?.getSelection?.()?.toString().trim()) return
         const state = this.#touchState
         if (state.pinched) return
         state.pinched = globalThis.visualViewport.scale > 1
@@ -936,7 +954,7 @@ export class Paginator extends HTMLElement {
             }
 
             const duration = reason === 'snap'
-                ? Math.round(Math.max(240, Math.min(440, (Math.abs(delta) / Math.max(1, size)) * 480)))
+                ? Math.round(Math.max(260, Math.min(440, (Math.abs(delta) / Math.max(1, size)) * 460)))
                 : 420
             const easing = reason === 'snap'
                 ? 'cubic-bezier(0.22, 0.85, 0.36, 1)'
