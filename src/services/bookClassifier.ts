@@ -316,6 +316,33 @@ function matchesRule(corpus: string, rule: CategoryRule): boolean {
   return false;
 }
 
+export function isMangaBook(
+  book: Pick<BookRecord, 'format' | 'isMangaMode' | 'category' | 'shelfIds'>,
+): boolean {
+  return Boolean(
+    book.format === 'cbz' ||
+      book.isMangaMode ||
+      book.category === '漫画绘本' ||
+      book.shelfIds?.includes('manga'),
+  );
+}
+
+export function isLikelyMangaVolume(opts: {
+  title?: string;
+  fileName?: string;
+  format?: BookFormat;
+  fileSize?: number;
+}): boolean {
+  if (!opts.format || opts.format === 'txt' || (opts.fileSize || 0) < 15 * 1024 * 1024) {
+    return false;
+  }
+  const text = `${opts.title || ''} ${opts.fileName || ''}`.trim();
+  if (!text) return false;
+  return /(?:第\s*\d+\s*[卷册话回集]|(?:^|[\s._《》【】\[\]()\-—])\d{1,3}\s*[卷册话]|vol(?:ume)?\.?\s*0*\d+|\[\s*0*\d{1,3}\s*\]|\bch(?:apter)?\.?\s*0*\d+)/i.test(
+    text,
+  );
+}
+
 export function classifyBook(info: {
   title: string;
   author?: string;
@@ -324,8 +351,10 @@ export function classifyBook(info: {
   description?: string;
   format?: BookFormat;
   isMangaMode?: boolean;
+  fileName?: string;
+  fileSize?: number;
 }): string {
-  if (info.isMangaMode || info.format === 'cbz') {
+  if (info.isMangaMode || info.format === 'cbz' || isLikelyMangaVolume(info)) {
     return '漫画绘本';
   }
 
@@ -353,13 +382,15 @@ export function estimateWordCount(opts: {
   fileSize: number;
   totalSectionBytes?: number;
   exactTextLength?: number;
+  isMangaMode?: boolean;
+  category?: string;
 }): number {
-  if (typeof opts.exactTextLength === 'number' && Number.isFinite(opts.exactTextLength) && opts.exactTextLength >= 0) {
-    return Math.round(opts.exactTextLength);
+  if (opts.format === 'cbz' || opts.isMangaMode || opts.category === '漫画绘本') {
+    return 0;
   }
 
-  if (opts.format === 'cbz') {
-    return 0;
+  if (typeof opts.exactTextLength === 'number' && Number.isFinite(opts.exactTextLength) && opts.exactTextLength >= 0) {
+    return Math.round(opts.exactTextLength);
   }
 
   if (typeof opts.totalSectionBytes === 'number' && Number.isFinite(opts.totalSectionBytes) && opts.totalSectionBytes > 0) {

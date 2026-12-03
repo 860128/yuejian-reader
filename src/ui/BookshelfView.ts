@@ -1,5 +1,11 @@
 import { BookRecord, BookshelfSortTab, ProgressBucket, ShelfGroup } from '../types/models';
-import { BOOK_CATEGORIES, formatWordCount, getProgressBucket } from '../services/bookClassifier';
+import {
+  BOOK_CATEGORIES,
+  estimateWordCount,
+  formatWordCount,
+  getProgressBucket,
+  isMangaBook,
+} from '../services/bookClassifier';
 import { getAllBooks, getAllShelves, saveBook, saveShelf } from '../services/db';
 
 const CHUNK_SIZE = 60;
@@ -429,7 +435,11 @@ export class BookshelfView {
     if (this.activeTab === 'title') {
       list.sort((a, b) => a.title.localeCompare(b.title, 'zh-CN'));
     } else if (this.activeTab === 'wordCount') {
-      list.sort((a, b) => (b.wordCount || 0) - (a.wordCount || 0) || b.fileSize - a.fileSize);
+      list.sort((a, b) => {
+        const aWord = isMangaBook(a) ? -1 : a.wordCount || 0;
+        const bWord = isMangaBook(b) ? -1 : b.wordCount || 0;
+        return bWord - aWord || b.fileSize - a.fileSize;
+      });
     } else {
       list.sort((a, b) => (b.lastReadAt || b.addedAt) - (a.lastReadAt || a.addedAt));
     }
@@ -494,7 +504,8 @@ export class BookshelfView {
       const row = document.createElement('div');
       row.className = `yj-book-list-item ${isSelected ? 'selected' : ''}`;
       const progressText = finished ? '已读完' : pct > 0 ? `已读 ${pct}%` : '尚未开始';
-      const wordText = formatWordCount(book.wordCount) || `${(book.fileSize / 1024 / 1024).toFixed(1)} MB`;
+      const sizeMb = `${(book.fileSize / 1024 / 1024).toFixed(1)} MB`;
+      const wordText = isMangaBook(book) ? sizeMb : formatWordCount(book.wordCount) || sizeMb;
       row.innerHTML = `
         ${this.isBatchMode ? `<input type="checkbox" ${isSelected ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--yj-primary);" />` : ''}
         <div class="yj-book-list-cover">
@@ -781,7 +792,9 @@ export class BookshelfView {
       return pct > 0 ? `${pct}%` : '尚未开始';
     }
     if (this.activeTab === 'wordCount') {
-      return formatWordCount(book.wordCount) || `${(book.fileSize / 1024 / 1024).toFixed(1)} MB`;
+      const sizeMb = `${(book.fileSize / 1024 / 1024).toFixed(1)} MB`;
+      if (isMangaBook(book)) return `漫画 · ${sizeMb}`;
+      return formatWordCount(book.wordCount) || sizeMb;
     }
     if (this.activeTab === 'title') {
       return book.author || '未知作者';
@@ -1143,7 +1156,8 @@ export class BookshelfView {
     const renderSheetBody = () => {
       const finished = isBookFinished(book);
       const pct = Math.round((book.progress || 0) * 100);
-      const wordLabel = formatWordCount(book.wordCount) || `${(book.fileSize / 1024 / 1024).toFixed(1)} MB`;
+      const sizeMb = `${(book.fileSize / 1024 / 1024).toFixed(1)} MB`;
+      const wordLabel = isMangaBook(book) ? sizeMb : formatWordCount(book.wordCount) || sizeMb;
       const durationLabel = formatReadingDuration(book.readingSeconds);
       const currentCategory = book.category || '其他';
 
@@ -1232,6 +1246,16 @@ export class BookshelfView {
           const nextCat = btn.dataset.category;
           if (!nextCat || book.category === nextCat) return;
           book.category = nextCat;
+          if (nextCat === '漫画绘本') {
+            book.wordCount = 0;
+          } else if (!book.isMangaMode && book.format !== 'cbz' && !book.wordCount) {
+            book.wordCount = estimateWordCount({
+              format: book.format,
+              fileSize: book.fileSize,
+              isMangaMode: false,
+              category: nextCat,
+            });
+          }
           await saveBook(book);
           await this.refreshData();
           const refreshed = this.books.find((b) => b.id === book.id);

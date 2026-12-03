@@ -17,6 +17,7 @@ import {
   saveReaderSettings,
 } from '../services/db';
 import { ReadingTracker } from '../services/readingTracker';
+import { estimateWordCount } from '../services/bookClassifier';
 import { loadBookFile, setNativeSelectionMenuSuppressed } from '../services/nativeBridge';
 import { FoliateEngine, RelocateInfo, SelectionInfo, TocItem } from '../reader/FoliateEngine';
 import { BookSearchHit } from '../services/globalSearch';
@@ -1337,6 +1338,10 @@ export class ReaderView {
         if (this.book.mangaScroll) return;
         this.book.mangaScroll = true;
         this.book.isMangaMode = true;
+        this.book.wordCount = 0;
+        if (!this.book.category || this.book.category === '其他') {
+          this.book.category = '漫画绘本';
+        }
         await saveBook(this.book);
         await this.enterMangaScrollMode(this.currentRelocate.index);
         render();
@@ -1344,8 +1349,25 @@ export class ReaderView {
       panel.querySelector('#yj-m-mode')?.addEventListener('change', async (e) => {
         const checked = (e.target as HTMLInputElement).checked;
         this.book.isMangaMode = checked;
-        if (checked && !this.book.shelfIds.includes('manga')) {
-          this.book.shelfIds = [...this.book.shelfIds, 'manga'];
+        if (checked) {
+          if (!this.book.shelfIds.includes('manga')) {
+            this.book.shelfIds = [...this.book.shelfIds, 'manga'];
+          }
+          this.book.wordCount = 0;
+          if (!this.book.category || this.book.category === '其他') {
+            this.book.category = '漫画绘本';
+          }
+        } else if (
+          this.book.format !== 'cbz' &&
+          this.book.category !== '漫画绘本' &&
+          !this.book.wordCount
+        ) {
+          this.book.wordCount = estimateWordCount({
+            format: this.book.format,
+            fileSize: this.book.fileSize,
+            isMangaMode: false,
+            category: this.book.category,
+          });
         }
         this.manga.isMangaMode = checked;
         await saveBook(this.book);
@@ -1355,7 +1377,13 @@ export class ReaderView {
       panel.querySelector('#yj-m-rtl')?.addEventListener('change', async (e) => {
         const checked = (e.target as HTMLInputElement).checked;
         this.book.mangaRtl = checked;
-        if (checked) this.book.isMangaMode = true;
+        if (checked) {
+          this.book.isMangaMode = true;
+          this.book.wordCount = 0;
+          if (!this.book.category || this.book.category === '其他') {
+            this.book.category = '漫画绘本';
+          }
+        }
         this.manga.setRtl(checked, this.engine.view);
         await saveBook(this.book);
         render();
@@ -1363,7 +1391,13 @@ export class ReaderView {
       panel.querySelector('#yj-m-bleed')?.addEventListener('change', async (e) => {
         const checked = (e.target as HTMLInputElement).checked;
         this.book.mangaBleed = checked;
-        if (checked) this.book.isMangaMode = true;
+        if (checked) {
+          this.book.isMangaMode = true;
+          this.book.wordCount = 0;
+          if (!this.book.category || this.book.category === '其他') {
+            this.book.category = '漫画绘本';
+          }
+        }
         this.manga.mangaBleed = checked;
         this.mangaScroll?.setBleed(checked);
         this.applyAppThemeToShell();

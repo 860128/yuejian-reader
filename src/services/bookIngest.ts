@@ -1,7 +1,7 @@
 import { BookRecord, BookFormat } from '../types/models';
 import { getAllBooks, getAnnotationsByBook, saveBook, saveBookBlob } from './db';
 import { makeTxtBook } from './txtBookAdapter';
-import { classifyBook, estimateWordCount } from './bookClassifier';
+import { classifyBook, estimateWordCount, isLikelyMangaVolume } from './bookClassifier';
 
 function fnv1aFeed(bytes: Uint8Array, seed: number): number {
   let h = seed >>> 0;
@@ -286,9 +286,27 @@ export async function ingestBookFile(opts: {
   let mangaRtl = false;
   let mangaBleed = false;
 
+  const isImageDominantEpub =
+    format === 'epub' &&
+    fileSize >= 5 * 1024 * 1024 &&
+    typeof extracted.totalSectionBytes === 'number' &&
+    extracted.totalSectionBytes > 0 &&
+    extracted.totalSectionBytes / fileSize < 0.03;
+  const likelyMangaVol = isLikelyMangaVolume({
+    title,
+    fileName: file.name,
+    format,
+    fileSize,
+  });
+
   if (format === 'pdf') {
     shelfIds.push('pdf');
-  } else if (format === 'cbz' || (format === 'epub' && isFixedLayout)) {
+  } else if (
+    format === 'cbz' ||
+    ((format === 'epub' || format === 'mobi' || format === 'azw3') && isFixedLayout) ||
+    isImageDominantEpub ||
+    likelyMangaVol
+  ) {
     shelfIds.push('manga');
     isMangaMode = true;
     mangaRtl = true;
@@ -305,12 +323,25 @@ export async function ingestBookFile(opts: {
     description: extracted.description,
     format,
     isMangaMode,
+    fileName: file.name,
+    fileSize,
   });
+  if (category === '漫画绘本' && format !== 'txt') {
+    isMangaMode = true;
+    const filteredShelves = shelfIds.filter((s) => s !== 'reading');
+    shelfIds.splice(
+      0,
+      shelfIds.length,
+      ...(filteredShelves.includes('manga') ? filteredShelves : [...filteredShelves, 'manga']),
+    );
+  }
   const wordCount = estimateWordCount({
     format,
     fileSize,
     totalSectionBytes: extracted.totalSectionBytes,
     exactTextLength: extracted.exactTextLength,
+    isMangaMode,
+    category,
   });
 
   const allBooks = await getAllBooks({ includeRemoved: true });
@@ -342,8 +373,13 @@ export async function ingestBookFile(opts: {
       nativePath,
       fileName: file.name,
       coverDataUrl: coverDataUrl || archived.coverDataUrl,
-      shelfIds: archived.shelfIds.length > 0 ? archived.shelfIds : shelfIds,
-      category: archived.category || category,
+      shelfIds: isMangaMode
+        ? Array.from(new Set([...archived.shelfIds.filter((s) => s !== 'reading'), 'manga']))
+        : archived.shelfIds.length > 0
+          ? archived.shelfIds
+          : shelfIds,
+      isMangaMode: archived.isMangaMode || isMangaMode,
+      category: isMangaMode ? '漫画绘本' : archived.category || category,
       publisher: extracted.publisher || archived.publisher,
       wordCount,
       notesCount: existingAnns.length,

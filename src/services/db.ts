@@ -6,7 +6,7 @@ import {
   ReadingDailyLog,
   UserProfile,
 } from '../types/models';
-import { classifyBook, estimateWordCount } from './bookClassifier';
+import { classifyBook, estimateWordCount, isLikelyMangaVolume, isMangaBook } from './bookClassifier';
 
 const DB_NAME = 'yuejian_db_v1';
 const DB_VERSION = 2;
@@ -471,45 +471,73 @@ export async function saveUserProfile(profile: UserProfile): Promise<void> {
 export async function backfillBooksV2Metadata(): Promise<void> {
   const books = await getAllBooks({ includeRemoved: true });
   for (const book of books) {
+    const detectedManga =
+      isMangaBook(book) ||
+      isLikelyMangaVolume({
+        title: book.title,
+        fileName: book.fileName,
+        format: book.format,
+        fileSize: book.fileSize,
+      });
     const needsCategory = !book.category || book.category === '其他';
     const needsWordCount = typeof book.wordCount !== 'number';
     const needsReadingSeconds = typeof book.readingSeconds !== 'number';
     const needsIsFinished = typeof book.isFinished !== 'boolean';
     const needsSamplePublisher =
       !book.publisher && (book.id === 'book_sample_guide' || book.id === 'book_sample_manga');
+    const needsMangaRepair =
+      detectedManga &&
+      ((book.wordCount ?? 0) > 0 || !book.isMangaMode || book.category !== '漫画绘本');
 
     if (
       !needsCategory &&
       !needsWordCount &&
       !needsReadingSeconds &&
       !needsIsFinished &&
-      !needsSamplePublisher
+      !needsSamplePublisher &&
+      !needsMangaRepair
     ) {
       continue;
     }
 
-    const updated: BookRecord = {
-      ...book,
-      publisher: needsSamplePublisher
-        ? book.id === 'book_sample_guide'
-          ? '阅见数字出版'
-          : '阅见美术组'
-        : book.publisher,
-      category: needsCategory
+    const nextCategory = detectedManga
+      ? '漫画绘本'
+      : needsCategory
         ? classifyBook({
             title: book.title,
             author: book.author,
             publisher: book.publisher,
             format: book.format,
             isMangaMode: book.isMangaMode,
-          })
-        : book.category,
-      wordCount: needsWordCount
-        ? estimateWordCount({
-            format: book.format,
+            fileName: book.fileName,
             fileSize: book.fileSize,
           })
-        : book.wordCount,
+        : book.category;
+
+    const nextShelfIds = detectedManga
+      ? Array.from(new Set([...(book.shelfIds || []).filter((s) => s !== 'reading'), 'manga']))
+      : book.shelfIds;
+
+    const updated: BookRecord = {
+      ...book,
+      isMangaMode: detectedManga ? true : book.isMangaMode,
+      shelfIds: nextShelfIds,
+      publisher: needsSamplePublisher
+        ? book.id === 'book_sample_guide'
+          ? '阅见数字出版'
+          : '阅见美术组'
+        : book.publisher,
+      category: nextCategory,
+      wordCount: detectedManga
+        ? 0
+        : needsWordCount
+          ? estimateWordCount({
+              format: book.format,
+              fileSize: book.fileSize,
+              isMangaMode: book.isMangaMode,
+              category: nextCategory,
+            })
+          : book.wordCount,
       readingSeconds: needsReadingSeconds ? 0 : book.readingSeconds,
       isFinished: needsIsFinished ? false : book.isFinished,
     };
@@ -662,34 +690,57 @@ export async function importBackupJson(
       const b = item as Partial<BookRecord>;
       if (typeof b.id !== 'string' || !b.id || typeof b.title !== 'string') continue;
 
+      const normalizedShelfIds = Array.isArray(b.shelfIds) ? b.shelfIds : ['reading'];
+      const format = b.format || 'epub';
+      const fileSize = typeof b.fileSize === 'number' ? b.fileSize : 0;
+      const resolvedCategory =
+        b.category ||
+        classifyBook({
+          title: b.title,
+          author: typeof b.author === 'string' ? b.author : undefined,
+          publisher: b.publisher,
+          format,
+          isMangaMode: b.isMangaMode,
+          fileName: b.fileName,
+          fileSize,
+        });
+      const resolvedManga =
+        isMangaBook({
+          format,
+          isMangaMode: b.isMangaMode,
+          category: resolvedCategory,
+          shelfIds: normalizedShelfIds,
+        }) ||
+        isLikelyMangaVolume({
+          title: b.title,
+          fileName: b.fileName,
+          format,
+          fileSize,
+        });
       const normalizedBook: BookRecord = {
         ...b,
         id: b.id,
         title: b.title,
         author: typeof b.author === 'string' ? b.author : '未知作者',
-        format: b.format || 'epub',
-        fileSize: typeof b.fileSize === 'number' ? b.fileSize : 0,
+        format,
+        fileSize,
         fileName: typeof b.fileName === 'string' ? b.fileName : `${b.title}.epub`,
-        shelfIds: Array.isArray(b.shelfIds) ? b.shelfIds : ['reading'],
+        shelfIds: normalizedShelfIds,
         addedAt: typeof b.addedAt === 'number' ? b.addedAt : Date.now(),
         lastReadAt: typeof b.lastReadAt === 'number' ? b.lastReadAt : Date.now(),
         progress: typeof b.progress === 'number' ? b.progress : 0,
         notesCount: typeof b.notesCount === 'number' ? b.notesCount : 0,
-        category:
-          b.category ||
-          classifyBook({
-            title: b.title,
-            author: typeof b.author === 'string' ? b.author : undefined,
-            publisher: b.publisher,
-            format: b.format || 'epub',
-            isMangaMode: b.isMangaMode,
-          }),
-        wordCount:
-          typeof b.wordCount === 'number'
+        isMangaMode: resolvedManga ? true : b.isMangaMode,
+        category: resolvedManga ? '漫画绘本' : resolvedCategory,
+        wordCount: resolvedManga
+          ? 0
+          : typeof b.wordCount === 'number'
             ? b.wordCount
             : estimateWordCount({
-                format: b.format || 'epub',
-                fileSize: typeof b.fileSize === 'number' ? b.fileSize : 0,
+                format,
+                fileSize,
+                isMangaMode: b.isMangaMode,
+                category: resolvedCategory,
               }),
         readingSeconds: typeof b.readingSeconds === 'number' ? b.readingSeconds : 0,
         isFinished: typeof b.isFinished === 'boolean' ? b.isFinished : false,
