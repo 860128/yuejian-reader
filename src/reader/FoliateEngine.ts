@@ -675,7 +675,7 @@ export class FoliateEngine {
       } else {
         renderer.removeAttribute('animated');
       }
-      if (settings.flow === 'paginated' && settings.pageTurnMode === 'curl') {
+      if (settings.flow === 'paginated' && settings.pageTurnMode !== 'slide') {
         renderer.setAttribute('data-external-touch', 'true');
       } else {
         renderer.removeAttribute('data-external-touch');

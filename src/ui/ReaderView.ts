@@ -674,8 +674,11 @@ export class ReaderView {
         if (doc) e.stopPropagation();
         dragMode = 'ignore';
         const dx = lastHostX - startHostX;
+        const pausedBeforeLift = Date.now() - lastMoveT > 80;
         const recentDt = Math.max(8, lastMoveT - prevMoveT);
-        const releaseVelocity = Math.min(2.5, Math.abs(lastHostX - prevMoveX) / recentDt);
+        const releaseVelocity = pausedBeforeLift
+          ? 0
+          : Math.min(2.5, Math.abs(lastHostX - prevMoveX) / recentDt);
         const stageW = Math.max(1, this.stageEl.clientWidth || window.innerWidth);
         const commit = Math.abs(dx) > stageW * 0.24 || releaseVelocity > 0.55;
         void this.pageCurl.finishInteractiveTurn(commit, releaseVelocity).then(async () => {

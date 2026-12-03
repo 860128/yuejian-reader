@@ -451,6 +451,7 @@ export class Paginator extends HTMLElement {
     #touchState
     #touchScrolled
     #lastVisibleRange
+    #cancelSlideAnim = null
     constructor() {
         super()
         this.#root.innerHTML = `<style>
@@ -570,10 +571,12 @@ export class Paginator extends HTMLElement {
         this.addEventListener('touchstart', this.#onTouchStart.bind(this), opts)
         this.addEventListener('touchmove', this.#onTouchMove.bind(this), opts)
         this.addEventListener('touchend', this.#onTouchEnd.bind(this))
+        this.addEventListener('touchcancel', this.#onTouchEnd.bind(this))
         this.addEventListener('load', ({ detail: { doc } }) => {
             doc.addEventListener('touchstart', this.#onTouchStart.bind(this), opts)
             doc.addEventListener('touchmove', this.#onTouchMove.bind(this), opts)
             doc.addEventListener('touchend', this.#onTouchEnd.bind(this))
+            doc.addEventListener('touchcancel', this.#onTouchEnd.bind(this))
         })
 
         this.addEventListener('relocate', ({ detail }) => {
@@ -809,7 +812,7 @@ export class Paginator extends HTMLElement {
         const { start, end, pages, size } = this
         const min = Math.abs(offset) - a
         const max = Math.abs(offset) + b
-        const rawProj = isNaN(velocity) ? 0 : Math.max(-0.55, Math.min(0.55, velocity * 0.32))
+        const rawProj = isNaN(velocity) ? 0 : Math.max(-0.45, Math.min(0.45, velocity * 0.28))
         const d = rawProj * (this.#rtl ? -size : size)
         const page = Math.floor(
             Math.max(min, Math.min(max, (start + end) / 2 + d)) / size)
@@ -824,6 +827,7 @@ export class Paginator extends HTMLElement {
     }
     #onTouchStart(e) {
         if (this.hasAttribute('data-external-touch')) return
+        this.#cancelSlideAnim?.()
         const touch = e.changedTouches[0]
         this.#touchState = {
             x: touch?.screenX, y: touch?.screenY,
@@ -858,10 +862,19 @@ export class Paginator extends HTMLElement {
         this.#touchScrolled = true
         this.scrollBy(dx, dy)
     }
-    #onTouchEnd() {
+    #onTouchEnd(e) {
         if (this.hasAttribute('data-external-touch')) return
+        if (!this.#touchScrolled) {
+            this.#touchScrolled = false
+            return
+        }
         this.#touchScrolled = false
         if (this.scrolled) return
+
+        if (e?.timeStamp && this.#touchState?.t && (e.timeStamp - this.#touchState.t > 80)) {
+            this.#touchState.vx = 0
+            this.#touchState.vy = 0
+        }
 
         // XXX: Firefox seems to report scale as 1... sometimes...?
         // at this point I'm basically throwing `requestAnimationFrame` at
@@ -898,6 +911,7 @@ export class Paginator extends HTMLElement {
         return this.#scrollToPage(Math.floor(offset / this.size) + (this.#rtl ? -1 : 1), reason)
     }
     async #scrollTo(offset, reason, smooth) {
+        this.#cancelSlideAnim?.()
         const element = this.#container
         const { scrollProp, size } = this
         if (element[scrollProp] === offset) {
@@ -907,15 +921,74 @@ export class Paginator extends HTMLElement {
         }
         // FIXME: vertical-rl only, not -lr
         if (this.scrolled && this.#vertical) offset = -offset
-        if ((reason === 'snap' || smooth) && this.hasAttribute('animated')) return animate(
-            element[scrollProp], offset, reason === 'snap' ? 400 : 440,
-            reason === 'snap' ? easeOutCubic : easeInOutSine,
-            x => element[scrollProp] = x,
-        ).then(() => {
-            this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
-            this.#afterScroll(reason)
-        })
-        else {
+
+        const viewEl = this.#view?.element
+        if ((reason === 'snap' || smooth) && this.hasAttribute('animated') && viewEl && !this.scrolled && !document.hidden) {
+            const from = element[scrollProp]
+            element[scrollProp] = offset
+            const actualOffset = element[scrollProp]
+            const delta = actualOffset - from
+
+            if (Math.abs(delta) < 1) {
+                this.#scrollBounds = [actualOffset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
+                this.#afterScroll(reason)
+                return
+            }
+
+            const duration = reason === 'snap'
+                ? Math.round(Math.max(240, Math.min(440, (Math.abs(delta) / Math.max(1, size)) * 480)))
+                : 420
+            const easing = reason === 'snap'
+                ? 'cubic-bezier(0.22, 0.85, 0.36, 1)'
+                : 'cubic-bezier(0.25, 0.1, 0.25, 1)'
+
+            const startTransform = this.#vertical
+                ? `translate3d(0, ${delta}px, 0)`
+                : `translate3d(${delta}px, 0, 0)`
+            const endTransform = 'translate3d(0, 0, 0)'
+
+            viewEl.style.transition = 'none'
+            viewEl.style.willChange = 'transform'
+            viewEl.style.transform = startTransform
+            void viewEl.offsetWidth
+
+            return new Promise(resolve => {
+                let done = false
+                let rafId = null
+                let fallbackTimer = null
+
+                const finish = () => {
+                    if (done) return
+                    done = true
+                    if (rafId !== null) cancelAnimationFrame(rafId)
+                    if (fallbackTimer !== null) clearTimeout(fallbackTimer)
+                    viewEl.removeEventListener('transitionend', onEnd)
+                    this.#cancelSlideAnim = null
+                    viewEl.style.transition = ''
+                    viewEl.style.transform = ''
+                    viewEl.style.willChange = ''
+                    this.#scrollBounds = [actualOffset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
+                    this.#afterScroll(reason)
+                    resolve()
+                }
+
+                const onEnd = e => {
+                    if (e.target === viewEl && e.propertyName === 'transform') {
+                        finish()
+                    }
+                }
+
+                this.#cancelSlideAnim = finish
+                viewEl.addEventListener('transitionend', onEnd)
+                fallbackTimer = setTimeout(finish, duration + 80)
+
+                rafId = requestAnimationFrame(() => {
+                    if (done) return
+                    viewEl.style.transition = `transform ${duration}ms ${easing}`
+                    viewEl.style.transform = endTransform
+                })
+            })
+        } else {
             element[scrollProp] = offset
             this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
             this.#afterScroll(reason)
