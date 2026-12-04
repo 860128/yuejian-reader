@@ -7,8 +7,10 @@ import {
   syncPhoneSnapshotToNative,
 } from '../services/lanSync';
 import {
+  isIgnoringBatteryOptimizations,
   isNativeAndroid,
   onBookUploaded,
+  openBatteryOptimizationSettings,
   startWifiServer,
   stopWifiServer,
 } from '../services/nativeBridge';
@@ -105,11 +107,13 @@ export class WifiTransferModal {
     let info: WifiServerInfo;
     let isPreviewMode = false;
     let errorMsg = '';
+    let ignoringBattery = true;
 
     if (isNativeAndroid()) {
       try {
         await syncPhoneSnapshotToNative();
         info = await startWifiServer();
+        ignoringBattery = await isIgnoringBatteryOptimizations();
         this.onServerStateChanged?.(Boolean(info.running));
       } catch (e) {
         errorMsg = (e as Error).message || '无法启动局域网电脑端服务';
@@ -157,6 +161,14 @@ export class WifiTransferModal {
             <span style="font-family:monospace; font-size:14px; font-weight:700; color:var(--yj-primary); word-break:break-all;">${info.url}</span>
             <button id="yj-wifi-copy" class="yj-small-btn">复制</button>
           </div>
+          ${
+            isNativeAndroid() && !ignoringBattery
+              ? `<div id="yj-battery-tip" style="background:rgba(245, 158, 11, 0.12); border:1px solid rgba(245, 158, 11, 0.35); color:#b45309; padding:10px 12px; border-radius:10px; font-size:12px; line-height:1.5; display:flex; flex-direction:column; gap:8px;">
+                  <div><b>提示（防息屏断连）：</b>小米/安卓系统息屏后会限制后台网络，建议将本应用设为「无限制省电」以保持电脑端息屏也能连上。</div>
+                  <button id="yj-battery-opt-btn" type="button" class="yj-small-btn" style="align-self:flex-start; background:#f59e0b; color:#fff; border:none; padding:6px 10px;">⚡ 开启息屏保活（设为电池无限制）</button>
+                </div>`
+              : ''
+          }
         `
       }
       <div style="border-top: 1px solid var(--yj-border); padding-top: 12px; display:flex; flex-direction:column; gap:8px;">
@@ -187,6 +199,15 @@ export class WifiTransferModal {
       } catch {
         // ignore clipboard failure
       }
+    });
+    card.querySelector('#yj-battery-opt-btn')?.addEventListener('click', async () => {
+      await openBatteryOptimizationSettings();
+      setTimeout(async () => {
+        const nowIgnoring = await isIgnoringBatteryOptimizations();
+        if (nowIgnoring) {
+          card.querySelector('#yj-battery-tip')?.remove();
+        }
+      }, 1500);
     });
 
     this.unlistenUpload = await onBookUploaded(async (ev) => {

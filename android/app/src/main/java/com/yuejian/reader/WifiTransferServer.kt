@@ -340,7 +340,12 @@ class WifiTransferServer(
             return
         }
 
-        sendResponse(output, 200, "OK", guessContentType(cleanPath), assetBytes)
+        val cacheHeader = when {
+            cleanPath == "index.html" -> "no-store"
+            cleanPath.startsWith("assets/") -> "public, max-age=31536000, immutable"
+            else -> "public, max-age=3600"
+        }
+        sendResponse(output, 200, "OK", guessContentType(cleanPath), assetBytes, cacheHeader)
     }
 
     private fun guessContentType(fileName: String): String {
@@ -674,14 +679,15 @@ class WifiTransferServer(
         statusCode: Int,
         statusText: String,
         contentType: String,
-        body: ByteArray
+        body: ByteArray,
+        cacheControl: String = "no-store"
     ) {
         val header = buildString {
             append("HTTP/1.1 ").append(statusCode).append(' ').append(statusText).append("\r\n")
             append("Content-Type: ").append(contentType).append("\r\n")
             append("Content-Length: ").append(body.size).append("\r\n")
             append("Access-Control-Allow-Origin: *\r\n")
-            append("Cache-Control: no-store\r\n")
+            append("Cache-Control: ").append(cacheControl).append("\r\n")
             append("Connection: close\r\n\r\n")
         }
         output.write(header.toByteArray(StandardCharsets.US_ASCII))

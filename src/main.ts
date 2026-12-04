@@ -16,7 +16,10 @@ import {
   consumeIncomingPcSyncOnPhone,
   detectLanClientMode,
   getLanLastSyncedAt,
+  hasPendingLanPush,
   isLanClientActive,
+  isLanConnected,
+  markLanOfflineCached,
   onLanSyncStatusChange,
   pullStateFromPhone,
   pushStateToPhone,
@@ -30,6 +33,7 @@ import {
   isNativeAndroid,
   listPendingUploads,
   loadBookFile,
+  onLanServerStopped,
   onLanSyncPushed,
   pickLocalBookFiles,
 } from './services/nativeBridge';
@@ -95,11 +99,26 @@ class YueJianApp {
       }
       this.bindPhoneLanHostSync();
     } else {
-      const isLan = await detectLanClientMode();
-      if (isLan) {
-        await pullStateFromPhone();
+      const wasCachedLan = markLanOfflineCached();
+      if (wasCachedLan) {
         this.mountLanClientBar();
         this.bindPcLanClientSync();
+        void detectLanClientMode().then((ok) => {
+          if (ok && isLanConnected()) {
+            void pullStateFromPhone().then((pulled) => {
+              if (pulled) void this.refreshCurrentTabView();
+            });
+          }
+        });
+      } else {
+        const isLan = await detectLanClientMode();
+        if (isLan) {
+          this.mountLanClientBar();
+          this.bindPcLanClientSync();
+          void pullStateFromPhone().then((pulled) => {
+            if (pulled) void this.refreshCurrentTabView();
+          });
+        }
       }
     }
 
@@ -146,6 +165,10 @@ class YueJianApp {
       })();
     });
 
+    void onLanServerStopped(() => {
+      this.setLanServerRunning(false);
+    });
+
     onDbMutated(() => {
       if (!this.lanServerRunning) return;
       if (this.phoneSyncPushTimer) clearTimeout(this.phoneSyncPushTimer);
@@ -174,9 +197,9 @@ class YueJianApp {
     bar.className = 'yj-lan-bar';
     bar.innerHTML = `
       <div class="yj-lan-bar-left">
-        <span class="yj-lan-dot"></span>
-        <span>已连接手机端 (${window.location.host})</span>
-        <span id="yj-lan-sync-time" style="opacity:0.78;">· 刚刚同步</span>
+        <span id="yj-lan-dot" class="yj-lan-dot"></span>
+        <span id="yj-lan-status-text">已连接手机端 (${window.location.host})</span>
+        <span id="yj-lan-sync-time" style="opacity:0.78;">· 同步中...</span>
       </div>
       <div class="yj-lan-bar-actions">
         <button type="button" id="yj-lan-bar-sync" class="yj-small-btn">🔄 同步</button>
@@ -186,23 +209,49 @@ class YueJianApp {
     document.body.prepend(bar);
     this.lanBarEl = bar;
 
-    const updateTimeText = () => {
+    const updateStatusUi = () => {
+      const dotEl = bar.querySelector<HTMLElement>('#yj-lan-dot');
+      const statusTextEl = bar.querySelector<HTMLElement>('#yj-lan-status-text');
+      const timeEl = bar.querySelector<HTMLElement>('#yj-lan-sync-time');
+      const syncBtn = bar.querySelector<HTMLButtonElement>('#yj-lan-bar-sync');
       const ts = getLanLastSyncedAt();
-      const el = bar.querySelector('#yj-lan-sync-time');
-      if (el && ts > 0) {
-        el.textContent = `· ${new Date(ts).toLocaleTimeString()}`;
+      const connected = isLanConnected();
+      const pending = hasPendingLanPush();
+
+      if (dotEl) {
+        dotEl.style.background = connected
+          ? pending
+            ? '#f59e0b'
+            : '#10b981'
+          : '#f59e0b';
+      }
+      if (statusTextEl) {
+        statusTextEl.textContent = connected
+          ? pending
+            ? '正在向手机回传数据...'
+            : `已连接手机端 (${window.location.host})`
+          : '手机暂未响应（已离线缓存本地，恢复后自动同步）';
+      }
+      if (timeEl) {
+        timeEl.textContent = ts > 0 ? `· ${new Date(ts).toLocaleTimeString()}` : '';
+      }
+      if (syncBtn) {
+        syncBtn.textContent = connected ? '🔄 同步' : '🔄 重连';
       }
     };
-    onLanSyncStatusChange(updateTimeText);
-    updateTimeText();
+    onLanSyncStatusChange(updateStatusUi);
+    updateStatusUi();
 
     bar.querySelector('#yj-lan-bar-sync')?.addEventListener('click', async () => {
-      const ok = await pullStateFromPhone();
+      let ok = await pullStateFromPhone();
+      if (ok && hasPendingLanPush()) {
+        ok = (await pushStateToPhone()) && ok;
+      }
       if (ok) {
         await this.refreshCurrentTabView();
-        this.showToast('已从手机端同步最新书架与阅读进度');
+        this.showToast('已恢复连接并完成双向同步');
       } else {
-        this.showToast('同步失败，请确认手机端服务保持开启');
+        this.showToast('手机暂未响应，请确认手机开启了电脑端服务或唤醒手机屏幕');
       }
     });
   }
@@ -225,18 +274,36 @@ class YueJianApp {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && isLanClientActive()) {
         void pushStateToPhone({ keepalive: true });
+      } else if (!document.hidden && isLanClientActive() && hasPendingLanPush()) {
+        void pushStateToPhone();
       }
     });
 
     setInterval(() => {
-      if (document.hidden || this.activeReader || !isLanClientActive()) return;
+      if (document.hidden || !isLanClientActive()) return;
       void (async () => {
-        const ok = await pullStateFromPhone();
-        if (ok) {
-          await this.refreshCurrentTabView();
+        if (hasPendingLanPush()) {
+          const pushed = await pushStateToPhone();
+          if (pushed && !this.activeReader) {
+            await this.refreshCurrentTabView();
+          }
+          return;
+        }
+        if (!isLanConnected()) {
+          const recovered = await pullStateFromPhone();
+          if (recovered && !this.activeReader) {
+            await this.refreshCurrentTabView();
+          }
+          return;
+        }
+        if (!this.activeReader) {
+          const ok = await pullStateFromPhone();
+          if (ok) {
+            await this.refreshCurrentTabView();
+          }
         }
       })();
-    }, 20_000);
+    }, 10_000);
   }
 
   private async syncAppTheme(): Promise<void> {

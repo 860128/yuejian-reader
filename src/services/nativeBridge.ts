@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+import { saveBookBlob } from './db';
 import type {
   BookRecord,
   BookUploadedEvent,
@@ -17,6 +18,8 @@ export interface YueJianNativeInterface {
   setSuppressSelectionMenu(options: { suppressed: boolean }): Promise<{ suppressed: boolean }>;
   updateLanSyncState(options: { stateJson: string }): Promise<{ ok: boolean }>;
   consumePendingLanSync(): Promise<{ hasPending: boolean; stateJson?: string }>;
+  isIgnoringBatteryOptimizations(): Promise<{ ignoring: boolean }>;
+  openBatteryOptimizationSettings(): Promise<{ opened: boolean }>;
   addListener(
     eventName: 'bookUploaded',
     listenerFunc: (event: BookUploadedEvent) => void
@@ -24,6 +27,10 @@ export interface YueJianNativeInterface {
   addListener(
     eventName: 'lanSyncPushed',
     listenerFunc: (event: { pushedAt: number }) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'lanServerStopped',
+    listenerFunc: () => void
   ): Promise<PluginListenerHandle>;
 }
 
@@ -182,16 +189,33 @@ export async function loadBookFile(
   }
 
   if (!isNativeAndroid() && lanHostClientFlag && book.nativePath) {
-    const streamUrl = `${window.location.origin}/api/book-file?path=${encodeURIComponent(book.nativePath)}`;
-    const response = await fetch(streamUrl);
-    if (response.ok) {
-      const blob = await response.blob();
-      return new File([blob], book.fileName, {
-        type: blob.type || undefined,
+    if (webBlobFallback && webBlobFallback.size > 0) {
+      return new File([webBlobFallback], book.fileName, {
+        type: webBlobFallback.type || undefined,
       });
     }
-    if (!webBlobFallback) {
+    const streamUrl = `${window.location.origin}/api/book-file?path=${encodeURIComponent(book.nativePath)}`;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15_000);
+    try {
+      const response = await fetch(streamUrl, { signal: ctrl.signal });
+      if (response.ok) {
+        const blob = await response.blob();
+        if (blob.size > 0 && blob.size <= 150 * 1024 * 1024) {
+          void saveBookBlob(book.id, blob).catch(() => {});
+        }
+        return new File([blob], book.fileName, {
+          type: blob.type || undefined,
+        });
+      }
       throw new Error(`无法从手机端读取书籍文件 (HTTP ${response.status}): ${book.fileName}`);
+    } catch (e) {
+      if ((e as Error)?.name === 'AbortError') {
+        throw new Error(`连接手机超时（请唤醒手机屏幕或确认开启电脑端服务）：${book.title || book.fileName}`);
+      }
+      throw e;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -246,4 +270,34 @@ export async function onLanSyncPushed(
   return () => {
     void handle.remove().catch(() => {});
   };
+}
+
+export async function onLanServerStopped(cb: () => void): Promise<() => void> {
+  if (!isNativeAndroid()) {
+    return () => {};
+  }
+  const handle = await YueJianNative.addListener('lanServerStopped', cb);
+  return () => {
+    void handle.remove().catch(() => {});
+  };
+}
+
+export async function isIgnoringBatteryOptimizations(): Promise<boolean> {
+  if (!isNativeAndroid()) return true;
+  try {
+    const res = await YueJianNative.isIgnoringBatteryOptimizations();
+    return Boolean(res?.ignoring);
+  } catch {
+    return false;
+  }
+}
+
+export async function openBatteryOptimizationSettings(): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    const res = await YueJianNative.openBatteryOptimizationSettings();
+    return Boolean(res?.opened);
+  } catch {
+    return false;
+  }
 }

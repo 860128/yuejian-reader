@@ -1,14 +1,19 @@
 package com.yuejian.reader
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.util.Log
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.activity.result.ActivityResult
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
@@ -101,6 +106,31 @@ class YueJianNativePlugin : Plugin() {
 
                 server.start()
                 wifiServer = server
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val granted = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!granted && activity != null) {
+                        ActivityCompat.requestPermissions(
+                            activity,
+                            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                            9101
+                        )
+                    }
+                }
+
+                val ip = WifiTransferServer.getLanIpAddress(context)
+                val url = "http://$ip:${server.port}"
+                LanHostForegroundService.onStopRequested = {
+                    synchronized(serverLock) {
+                        stopServerInternal()
+                        notifyListeners("lanServerStopped", JSObject())
+                    }
+                }
+                LanHostForegroundService.start(context, url)
+
                 call.resolve(buildStatusObject())
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start WiFi transfer server", e)
@@ -334,7 +364,49 @@ class YueJianNativePlugin : Plugin() {
             server.stop()
         }
         wifiServer = null
+        LanHostForegroundService.onStopRequested = null
+        LanHostForegroundService.stop(context)
         releaseLocks()
+    }
+
+    @PluginMethod
+    fun isIgnoringBatteryOptimizations(call: PluginCall) {
+        val ignoring = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+        } else {
+            true
+        }
+        call.resolve(JSObject().apply { put("ignoring", ignoring) })
+    }
+
+    @PluginMethod
+    fun openBatteryOptimizationSettings(call: PluginCall) {
+        val act = activity
+        if (act == null) {
+            call.reject("Activity unavailable")
+            return
+        }
+        act.runOnUiThread {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                        data = Uri.parse("package:${context.packageName}")
+                    }
+                    act.startActivity(intent)
+                }
+                call.resolve(JSObject().apply { put("opened", true) })
+            } catch (_: Exception) {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        act.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    }
+                    call.resolve(JSObject().apply { put("opened", true) })
+                } catch (e: Exception) {
+                    call.reject("Unable to open battery settings: ${e.message}", e)
+                }
+            }
+        }
     }
 
     private fun buildStatusObject(): JSObject {

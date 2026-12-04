@@ -6,7 +6,11 @@ import {
   updateLanSyncState,
 } from './nativeBridge';
 
+const WAS_LAN_CLIENT_KEY = 'yj_was_lan_client';
+
 let lanClientActive = false;
+let lanConnected = false;
+let hasPendingPcPush = false;
 let lanLastSyncedAt = 0;
 let pushChain: Promise<boolean> = Promise.resolve(true);
 
@@ -22,12 +26,50 @@ function notifyStatusListeners(): void {
   }
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function isLanClientActive(): boolean {
   return lanClientActive;
 }
 
+export function isLanConnected(): boolean {
+  return lanConnected;
+}
+
+export function hasPendingLanPush(): boolean {
+  return hasPendingPcPush;
+}
+
 export function getLanLastSyncedAt(): number {
   return lanLastSyncedAt;
+}
+
+export function markLanOfflineCached(): boolean {
+  if (isNativeAndroid()) return false;
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage.getItem(WAS_LAN_CLIENT_KEY) === '1') {
+      lanClientActive = true;
+      lanConnected = false;
+      setLanHostClientFlag(true);
+      notifyStatusListeners();
+      return true;
+    }
+  } catch {
+    // ignore
+  }
+  return false;
 }
 
 export function onLanSyncStatusChange(cb: () => void): () => void {
@@ -40,50 +82,65 @@ export function onLanSyncStatusChange(cb: () => void): () => void {
 export async function detectLanClientMode(): Promise<boolean> {
   if (isNativeAndroid()) {
     lanClientActive = false;
+    lanConnected = false;
     setLanHostClientFlag(false);
     return false;
   }
 
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 2000);
   try {
-    const res = await fetch('/api/ping', {
-      method: 'GET',
-      cache: 'no-store',
-      signal: ctrl.signal,
-    });
-    if (!res.ok) {
-      lanClientActive = false;
-      setLanHostClientFlag(false);
-      return false;
+    const res = await fetchWithTimeout('/api/ping', { method: 'GET', cache: 'no-store' }, 1800);
+    if (res.ok) {
+      const data = (await res.json()) as { ok?: boolean; app?: string; mode?: string };
+      const matched = Boolean(data?.ok === true && data?.app === 'YueJian' && data?.mode === 'lan-host');
+      if (matched) {
+        lanClientActive = true;
+        lanConnected = true;
+        setLanHostClientFlag(true);
+        try {
+          localStorage?.setItem(WAS_LAN_CLIENT_KEY, '1');
+        } catch {
+          // ignore
+        }
+        notifyStatusListeners();
+        return true;
+      }
     }
-    const data = (await res.json()) as { ok?: boolean; app?: string; mode?: string };
-    const matched = Boolean(data?.ok === true && data?.app === 'YueJian' && data?.mode === 'lan-host');
-    lanClientActive = matched;
-    setLanHostClientFlag(matched);
-    if (matched) notifyStatusListeners();
-    return matched;
   } catch {
-    lanClientActive = false;
-    setLanHostClientFlag(false);
-    return false;
-  } finally {
-    clearTimeout(timer);
+    // Phone may be sleeping or temporarily unreachable
   }
+
+  if (markLanOfflineCached()) {
+    return true;
+  }
+
+  lanClientActive = false;
+  lanConnected = false;
+  setLanHostClientFlag(false);
+  return false;
 }
 
 export async function pullStateFromPhone(): Promise<boolean> {
   if (!lanClientActive) return false;
   try {
-    const res = await fetch('/api/sync/state', { method: 'GET', cache: 'no-store' });
-    if (!res.ok) return false;
+    const res = await fetchWithTimeout('/api/sync/state', { method: 'GET', cache: 'no-store' }, 5000);
+    if (!res.ok) {
+      lanConnected = false;
+      notifyStatusListeners();
+      return false;
+    }
     const text = await res.text();
     await mergeLanSyncStateJson(text);
+    lanConnected = true;
     lanLastSyncedAt = Date.now();
     notifyStatusListeners();
+    if (hasPendingPcPush) {
+      void pushStateToPhone();
+    }
     return true;
   } catch (e) {
     console.warn('pullStateFromPhone failed:', e);
+    lanConnected = false;
+    notifyStatusListeners();
     return false;
   }
 }
@@ -94,18 +151,32 @@ export function pushStateToPhone(opts?: { keepalive?: boolean }): Promise<boolea
   const runPush = async (): Promise<boolean> => {
     try {
       const stateJson = await exportLanSyncStateJson();
-      const res = await fetch('/api/sync/push', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json; charset=utf-8' },
-        body: stateJson,
-        keepalive: Boolean(opts?.keepalive),
-      });
-      if (!res.ok) return false;
+      const res = await fetchWithTimeout(
+        '/api/sync/push',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: stateJson,
+          keepalive: Boolean(opts?.keepalive),
+        },
+        6000
+      );
+      if (!res.ok) {
+        hasPendingPcPush = true;
+        lanConnected = false;
+        notifyStatusListeners();
+        return false;
+      }
+      hasPendingPcPush = false;
+      lanConnected = true;
       lanLastSyncedAt = Date.now();
       notifyStatusListeners();
       return true;
     } catch (e) {
       console.warn('pushStateToPhone failed:', e);
+      hasPendingPcPush = true;
+      lanConnected = false;
+      notifyStatusListeners();
       return false;
     }
   };
@@ -117,13 +188,17 @@ export function pushStateToPhone(opts?: { keepalive?: boolean }): Promise<boolea
 export async function uploadFileToPhone(
   file: File
 ): Promise<{ ok: boolean; fileName: string; nativePath: string; fileSize: number }> {
-  const res = await fetch(`/api/upload?name=${encodeURIComponent(file.name)}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': file.type || 'application/octet-stream',
+  const res = await fetchWithTimeout(
+    `/api/upload?name=${encodeURIComponent(file.name)}`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': file.type || 'application/octet-stream',
+      },
+      body: file,
     },
-    body: file,
-  });
+    120_000
+  );
   if (!res.ok) {
     throw new Error(`上传到手机端失败 (HTTP ${res.status})`);
   }
@@ -137,6 +212,8 @@ export async function uploadFileToPhone(
   if (!data?.ok) {
     throw new Error(data?.error || '上传到手机端失败');
   }
+  lanConnected = true;
+  notifyStatusListeners();
   return {
     ok: true,
     fileName: data.fileName || file.name,
