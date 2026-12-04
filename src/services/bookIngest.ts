@@ -346,6 +346,13 @@ export async function ingestBookFile(opts: {
   });
 
   const allBooks = await getAllBooks({ includeRemoved: true });
+  const existingActive = nativePath
+    ? allBooks.find((b) => !b.isRemoved && b.nativePath === nativePath)
+    : undefined;
+  if (existingActive) {
+    return existingActive;
+  }
+
   const removed = allBooks.filter((b) => b.isRemoved);
   const archived =
     removed.find((b) => b.contentHash && b.contentHash === contentHash) ??

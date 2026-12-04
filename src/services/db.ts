@@ -1085,11 +1085,13 @@ export async function mergeLanSyncStateJson(
 
     const bookMap = new Map<string, BookRecord>();
     const hashToBookId = new Map<string, string>();
+    const pathToBookId = new Map<string, string>();
     const remoteToLocalBookId = new Map<string, string>();
 
     for (const lb of localBooks) {
       bookMap.set(lb.id, lb);
       if (lb.contentHash) hashToBookId.set(lb.contentHash, lb.id);
+      if (lb.nativePath) pathToBookId.set(lb.nativePath, lb.id);
     }
 
     let booksMerged = 0;
@@ -1158,9 +1160,11 @@ export async function mergeLanSyncStateJson(
       const matchedLocalId =
         bookMap.has(normalizedRemote.id)
           ? normalizedRemote.id
-          : normalizedRemote.contentHash
+          : normalizedRemote.contentHash && hashToBookId.has(normalizedRemote.contentHash)
             ? hashToBookId.get(normalizedRemote.contentHash)
-            : undefined;
+            : normalizedRemote.nativePath
+              ? pathToBookId.get(normalizedRemote.nativePath)
+              : undefined;
 
       if (matchedLocalId) {
         remoteToLocalBookId.set(normalizedRemote.id, matchedLocalId);
@@ -1171,6 +1175,9 @@ export async function mergeLanSyncStateJson(
         bookMap.set(normalizedRemote.id, normalizedRemote);
         if (normalizedRemote.contentHash) {
           hashToBookId.set(normalizedRemote.contentHash, normalizedRemote.id);
+        }
+        if (normalizedRemote.nativePath) {
+          pathToBookId.set(normalizedRemote.nativePath, normalizedRemote.id);
         }
       }
       booksMerged++;

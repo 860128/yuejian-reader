@@ -5,12 +5,14 @@ import type { BookRecord, BookUploadedEvent } from './types/models';
 import {
   backfillBooksV2Metadata,
   deleteBook,
+  getAllBooks,
   getBook,
   getReaderSettings,
   onDbMutated,
   restoreBookToShelf,
 } from './services/db';
 import { ingestBookFile, detectFormat } from './services/bookIngest';
+import { findOrphanedNativeFiles, NativeUploadQueue } from './services/uploadQueue';
 import { seedSampleBooksIfNeeded } from './services/sampleBooks';
 import {
   consumeIncomingPcSyncOnPhone,
@@ -32,7 +34,9 @@ import {
   getWifiServerStatus,
   isNativeAndroid,
   listPendingUploads,
+  listStoredBookFiles,
   loadBookFile,
+  onBookUploaded,
   onLanServerStopped,
   onLanSyncPushed,
   pickLocalBookFiles,
@@ -66,12 +70,28 @@ class YueJianApp {
   private phoneSyncPushTimer: ReturnType<typeof setTimeout> | null = null;
   private pcSyncPushTimer: ReturnType<typeof setTimeout> | null = null;
   private lanBarEl: HTMLElement | null = null;
+  private uploadQueue: NativeUploadQueue<BookRecord>;
+  private rescanInFlight: Promise<void> | null = null;
 
   constructor() {
     this.mainEl = document.getElementById('app-main')!;
     this.navEl = document.getElementById('app-nav')!;
     this.modalHostEl = document.getElementById('app-modal-host')!;
     this.readerHostEl = document.getElementById('app-reader-host')!;
+    this.uploadQueue = new NativeUploadQueue<BookRecord>({
+      processor: (ev, progress) => this.processQueuedUpload(ev, progress),
+      onBatchComplete: (summary) => {
+        if (this.lanServerRunning) {
+          void syncPhoneSnapshotToNative();
+        }
+        void this.refreshCurrentTabView();
+        if (summary.succeeded > 0 && summary.failed > 0) {
+          this.showToast(`已入库 ${summary.succeeded} 本新书，${summary.failed} 本失败`);
+        } else if (summary.succeeded > 0) {
+          this.showToast(`已成功入库 ${summary.succeeded} 本新书`);
+        }
+      },
+    });
   }
 
   public async init(): Promise<void> {
@@ -82,7 +102,6 @@ class YueJianApp {
     await seedSampleBooksIfNeeded();
     await backfillBooksV2Metadata();
     await this.syncAppTheme();
-    await this.recoverPendingWifiUploads();
 
     if (isNativeAndroid()) {
       await consumeIncomingPcSyncOnPhone();
@@ -125,6 +144,9 @@ class YueJianApp {
     this.bindBottomNav();
     this.bindAndroidBackButton();
     await this.switchTab('shelf');
+    if (isNativeAndroid()) {
+      void this.drainPendingAndOrphanedUploads();
+    }
   }
 
   private setLanServerRunning(running: boolean): void {
@@ -156,6 +178,10 @@ class YueJianApp {
   }
 
   private bindPhoneLanHostSync(): void {
+    void onBookUploaded((ev) => {
+      this.uploadQueue.enqueue([ev]);
+    });
+
     void onLanSyncPushed(() => {
       void (async () => {
         const merged = await consumeIncomingPcSyncOnPhone();
@@ -177,14 +203,25 @@ class YueJianApp {
       }, 700);
     });
 
+    const handlePhoneResume = () => {
+      void (async () => {
+        const merged = await consumeIncomingPcSyncOnPhone();
+        if (merged) {
+          await this.refreshCurrentTabView();
+        }
+        await this.drainPendingAndOrphanedUploads();
+      })();
+    };
+
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) {
-        void (async () => {
-          const merged = await consumeIncomingPcSyncOnPhone();
-          if (merged) {
-            await this.refreshCurrentTabView();
-          }
-        })();
+        handlePhoneResume();
+      }
+    });
+
+    void CapApp.addListener('appStateChange', ({ isActive }) => {
+      if (isActive) {
+        handlePhoneResume();
       }
     });
   }
@@ -312,58 +349,92 @@ class YueJianApp {
     if (settings.theme === 'dark') document.body.classList.add('app-dark');
   }
 
-  private async recoverPendingWifiUploads(): Promise<void> {
-    const pending = await listPendingUploads();
-    if (pending.length === 0) return;
-    for (const ev of pending) {
-      await this.ingestNativeUploadEvent(ev);
+  private async drainPendingAndOrphanedUploads(manual = false): Promise<void> {
+    if (!isNativeAndroid()) return;
+    if (this.rescanInFlight) {
+      await this.rescanInFlight;
+      return;
     }
-    this.showToast(`已从局域网传输恢复 ${pending.length} 本新书`);
+
+    this.rescanInFlight = (async () => {
+      try {
+        const [pending, stored, allBooks] = await Promise.all([
+          listPendingUploads(),
+          listStoredBookFiles(),
+          getAllBooks({ includeRemoved: true }),
+        ]);
+        const orphans = findOrphanedNativeFiles(stored, allBooks, (fileName) =>
+          Boolean(detectFormat(fileName))
+        );
+        const newlyQueued = this.uploadQueue.enqueue([...pending, ...orphans]);
+        if (manual && newlyQueued === 0 && !this.uploadQueue.isBusy()) {
+          this.showToast('本地书库文件已全部在书架中，无需补录');
+        }
+      } catch (e) {
+        console.warn('drainPendingAndOrphanedUploads failed:', e);
+      } finally {
+        this.rescanInFlight = null;
+      }
+    })();
+
+    await this.rescanInFlight;
   }
 
-  private async ingestNativeUploadEvent(ev: BookUploadedEvent): Promise<BookRecord | undefined> {
+  private async processQueuedUpload(
+    ev: BookUploadedEvent,
+    progress: { index: number; total: number }
+  ): Promise<BookRecord | undefined> {
     if (!detectFormat(ev.fileName)) {
       await acknowledgeUpload(ev.nativePath);
       return undefined;
     }
-    try {
-      const dummyBook = {
-        id: 'tmp',
-        title: ev.fileName,
-        author: '',
-        format: detectFormat(ev.fileName)!,
-        fileSize: ev.fileSize,
-        nativePath: ev.nativePath,
-        fileName: ev.fileName,
-        shelfIds: [],
-        addedAt: 0,
-        lastReadAt: 0,
-        progress: 0,
-        notesCount: 0,
-      } satisfies BookRecord;
-      const file = await loadBookFile(dummyBook);
-      const record = await ingestBookFile({
-        file,
-        nativePath: ev.nativePath,
-        fileSize: ev.fileSize,
-        onRestoredHistory: (restored, count) => {
-          this.showToast(
-            count > 0
-              ? `已自动恢复《${restored.title}》的 ${count} 条历史笔记与阅读进度`
-              : `已自动恢复《${restored.title}》的历史阅读进度`
-          );
-        },
-      });
+
+    const existingActive = (await getAllBooks({ includeRemoved: true })).find(
+      (b) => !b.isRemoved && b.nativePath === ev.nativePath
+    );
+    if (existingActive) {
       await acknowledgeUpload(ev.nativePath);
-      if (this.activeTab === 'shelf') {
-        await this.bookshelfView?.refreshData();
-        this.bookshelfView?.render();
-      }
-      return record;
-    } catch (e) {
-      console.error('Failed to ingest uploaded book:', e);
+      this.activeWifiModal?.notifyBookReceived(ev, existingActive);
       return undefined;
     }
+
+    this.showToast(`正在入库新书 (${progress.index}/${progress.total})：${ev.fileName}`);
+
+    const dummyBook = {
+      id: 'tmp',
+      title: ev.fileName,
+      author: '',
+      format: detectFormat(ev.fileName)!,
+      fileSize: ev.fileSize,
+      nativePath: ev.nativePath,
+      fileName: ev.fileName,
+      shelfIds: [],
+      addedAt: 0,
+      lastReadAt: 0,
+      progress: 0,
+      notesCount: 0,
+    } satisfies BookRecord;
+
+    const file = await loadBookFile(dummyBook);
+    const record = await ingestBookFile({
+      file,
+      nativePath: ev.nativePath,
+      fileSize: ev.fileSize,
+      onRestoredHistory: (restored, count) => {
+        this.showToast(
+          count > 0
+            ? `已自动恢复《${restored.title}》的 ${count} 条历史笔记与阅读进度`
+            : `已自动恢复《${restored.title}》的历史阅读进度`
+        );
+      },
+    });
+    await acknowledgeUpload(ev.nativePath);
+    this.activeWifiModal?.notifyBookReceived(ev, record);
+    await this.refreshCurrentTabView();
+    if (this.lanServerRunning) {
+      void syncPhoneSnapshotToNative();
+    }
+    return record;
   }
 
   private bindBottomNav(): void {
@@ -576,7 +647,7 @@ class YueJianApp {
   private openWifiModal(): void {
     if (this.activeWifiModal) return;
     this.activeWifiModal = new WifiTransferModal(this.modalHostEl, {
-      onFileReceived: (ev) => this.ingestNativeUploadEvent(ev),
+      onRescanUploads: () => this.drainPendingAndOrphanedUploads(true),
       onOpenBook: (book) => this.openBook(book),
       onServerStateChanged: (running) => {
         this.setLanServerRunning(running);
@@ -594,7 +665,11 @@ class YueJianApp {
         }
       },
     });
-    void this.activeWifiModal.show();
+    void this.activeWifiModal.show().then(() => {
+      if (isNativeAndroid()) {
+        void this.drainPendingAndOrphanedUploads(false);
+      }
+    });
   }
 
   private openGlobalSearch(initialQuery?: string): void {

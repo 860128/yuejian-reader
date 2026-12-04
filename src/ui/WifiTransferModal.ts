@@ -9,7 +9,6 @@ import {
 import {
   isIgnoringBatteryOptimizations,
   isNativeAndroid,
-  onBookUploaded,
   openBatteryOptimizationSettings,
   startWifiServer,
   stopWifiServer,
@@ -18,10 +17,10 @@ import {
 export class WifiTransferModal {
   private container: HTMLElement;
   private backdrop: HTMLElement | null = null;
-  private unlistenUpload: (() => void) | null = null;
+  private cardEl: HTMLElement | null = null;
   private receivedBooks: Array<{ event: BookUploadedEvent; record?: BookRecord }> = [];
   private onClose?: () => void;
-  private onFileReceived: (ev: BookUploadedEvent) => Promise<BookRecord | undefined>;
+  private onRescanUploads?: () => Promise<void> | void;
   private onOpenBook?: (book: BookRecord) => void;
   private onServerStateChanged?: (running: boolean) => void;
   private onSyncPulled?: () => Promise<void> | void;
@@ -30,7 +29,7 @@ export class WifiTransferModal {
     container: HTMLElement,
     opts: {
       onClose?: () => void;
-      onFileReceived: (ev: BookUploadedEvent) => Promise<BookRecord | undefined>;
+      onRescanUploads?: () => Promise<void> | void;
       onOpenBook?: (book: BookRecord) => void;
       onServerStateChanged?: (running: boolean) => void;
       onSyncPulled?: () => Promise<void> | void;
@@ -38,7 +37,7 @@ export class WifiTransferModal {
   ) {
     this.container = container;
     this.onClose = opts.onClose;
-    this.onFileReceived = opts.onFileReceived;
+    this.onRescanUploads = opts.onRescanUploads;
     this.onOpenBook = opts.onOpenBook;
     this.onServerStateChanged = opts.onServerStateChanged;
     this.onSyncPulled = opts.onSyncPulled;
@@ -172,7 +171,14 @@ export class WifiTransferModal {
         `
       }
       <div style="border-top: 1px solid var(--yj-border); padding-top: 12px; display:flex; flex-direction:column; gap:8px;">
-        <div style="font-size: 13px; font-weight: 600;">本次已接收上传 (<span id="yj-wifi-count">0</span> 本)</div>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+          <div style="font-size: 13px; font-weight: 600;">本次已接收上传 (<span id="yj-wifi-count">0</span> 本)</div>
+          ${
+            isNativeAndroid()
+              ? `<button id="yj-wifi-rescan" type="button" class="yj-small-btn" style="padding:3px 9px; font-size:12px;">🔄 扫描补录</button>`
+              : ''
+          }
+        </div>
         <div id="yj-wifi-list" style="max-height: 120px; overflow-y:auto; display:flex; flex-direction:column; gap:6px;">
           <div style="font-size: 12px; color: var(--yj-text-secondary); text-align:center; padding:8px;">服务运行中 · 可点击下方「后台运行」继续在手机看书或锁屏备用</div>
         </div>
@@ -183,6 +189,7 @@ export class WifiTransferModal {
       </div>
     `;
 
+    this.cardEl = card;
     this.backdrop.appendChild(card);
     this.container.appendChild(this.backdrop);
 
@@ -192,6 +199,17 @@ export class WifiTransferModal {
     card.querySelector('#yj-wifi-close')?.addEventListener('click', () => this.minimize());
     card.querySelector('#yj-wifi-minimize')?.addEventListener('click', () => this.minimize());
     card.querySelector('#yj-wifi-stop')?.addEventListener('click', () => void this.hide());
+    card.querySelector('#yj-wifi-rescan')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget as HTMLButtonElement;
+      btn.disabled = true;
+      btn.textContent = '⏳ 扫描中...';
+      try {
+        await this.onRescanUploads?.();
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🔄 扫描补录';
+      }
+    });
     card.querySelector('#yj-wifi-copy')?.addEventListener('click', async (e) => {
       try {
         await navigator.clipboard.writeText(info.url);
@@ -209,12 +227,18 @@ export class WifiTransferModal {
         }
       }, 1500);
     });
+  }
 
-    this.unlistenUpload = await onBookUploaded(async (ev) => {
-      const record = await this.onFileReceived(ev);
+  public notifyBookReceived(ev: BookUploadedEvent, record?: BookRecord): void {
+    const idx = this.receivedBooks.findIndex((item) => item.event.nativePath === ev.nativePath);
+    if (idx >= 0) {
+      this.receivedBooks[idx] = { event: ev, record };
+    } else {
       this.receivedBooks.unshift({ event: ev, record });
-      this.renderReceivedList(card);
-    });
+    }
+    if (this.cardEl) {
+      this.renderReceivedList(this.cardEl);
+    }
   }
 
   private renderReceivedList(card: HTMLElement): void {
@@ -245,10 +269,7 @@ export class WifiTransferModal {
 
   /** Closes the modal UI while keeping the LAN host server running in the background. */
   public minimize(): void {
-    if (this.unlistenUpload) {
-      this.unlistenUpload();
-      this.unlistenUpload = null;
-    }
+    this.cardEl = null;
     if (this.backdrop) {
       this.backdrop.remove();
       this.backdrop = null;
@@ -258,10 +279,7 @@ export class WifiTransferModal {
 
   /** Stops the LAN host server and closes the modal UI. */
   public async hide(): Promise<void> {
-    if (this.unlistenUpload) {
-      this.unlistenUpload();
-      this.unlistenUpload = null;
-    }
+    this.cardEl = null;
     if (isNativeAndroid()) {
       await stopWifiServer().catch(() => {});
       this.onServerStateChanged?.(false);

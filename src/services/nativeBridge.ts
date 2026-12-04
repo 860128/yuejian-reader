@@ -14,6 +14,7 @@ export interface YueJianNativeInterface {
   pickLocalBookFiles(): Promise<{ files: NativePickedFile[] }>;
   deleteBookFile(options: { nativePath: string }): Promise<{ deleted: boolean }>;
   listPendingUploads(): Promise<{ uploads: BookUploadedEvent[] }>;
+  listStoredBookFiles(): Promise<{ files: BookUploadedEvent[] }>;
   acknowledgeUpload(options: { nativePath: string }): Promise<void>;
   setSuppressSelectionMenu(options: { suppressed: boolean }): Promise<{ suppressed: boolean }>;
   updateLanSyncState(options: { stateJson: string }): Promise<{ ok: boolean }>;
@@ -95,6 +96,14 @@ export async function listPendingUploads(): Promise<BookUploadedEvent[]> {
   }
   const res = await YueJianNative.listPendingUploads();
   return Array.isArray(res?.uploads) ? res.uploads : [];
+}
+
+export async function listStoredBookFiles(): Promise<BookUploadedEvent[]> {
+  if (!isNativeAndroid()) {
+    return [];
+  }
+  const res = await YueJianNative.listStoredBookFiles();
+  return Array.isArray(res?.files) ? res.files : [];
 }
 
 export async function acknowledgeUpload(nativePath: string): Promise<void> {

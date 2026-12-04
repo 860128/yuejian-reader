@@ -291,6 +291,29 @@ class YueJianNativePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun listStoredBookFiles(call: PluginCall) {
+        val filesArray = JSArray()
+        val dir = getBooksDir()
+        val storedPrefixRegex = Regex("^\\d+_[0-9a-fA-F]{6,12}_")
+        val files = dir.listFiles { file ->
+            file.isFile && !file.name.startsWith(".tmp_") && !file.name.endsWith(".meta.json")
+        }?.sortedBy { it.lastModified() } ?: emptyList()
+
+        for (file in files) {
+            val cleanName = file.name.replaceFirst(storedPrefixRegex, "").ifBlank { file.name }
+            filesArray.put(
+                JSObject().apply {
+                    put("fileName", cleanName)
+                    put("nativePath", file.absolutePath)
+                    put("fileSize", file.length())
+                    put("uploadedAt", file.lastModified())
+                }
+            )
+        }
+        call.resolve(JSObject().apply { put("files", filesArray) })
+    }
+
+    @PluginMethod
     fun updateLanSyncState(call: PluginCall) {
         val stateJson = call.getString("stateJson")
         if (stateJson.isNullOrEmpty()) {
