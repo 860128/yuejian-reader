@@ -18,6 +18,7 @@ import {
 } from '../services/db';
 import { ReadingTracker } from '../services/readingTracker';
 import { estimateWordCount } from '../services/bookClassifier';
+import { isLanClientActive, pushStateToPhone } from '../services/lanSync';
 import { loadBookFile, setNativeSelectionMenuSuppressed } from '../services/nativeBridge';
 import { FoliateEngine, RelocateInfo, SelectionInfo, TocItem } from '../reader/FoliateEngine';
 import { BookSearchHit } from '../services/globalSearch';
@@ -105,6 +106,8 @@ export class ReaderView {
   private touchSwipeStart: { x: number; y: number; t: number } | null = null;
   private saveProgressTimer: ReturnType<typeof setTimeout> | null = null;
   private focusGuardAbort: AbortController | null = null;
+  private desktopInputAbort: AbortController | null = null;
+  private lastWheelTurnAt = 0;
 
   constructor(
     host: HTMLElement,
@@ -148,6 +151,7 @@ export class ReaderView {
     this.qidian.mount(this.stageEl);
     this.readingTracker.start(this.book.id);
     this.setupNativeSelectionMenuSuppression();
+    this.bindDesktopNavigation();
     this.qidian.setTheme(this.settings.theme);
     this.qidian.setShowBadges(this.settings.showQidianBadges);
     this.qidian.setTapParagraphToComment(this.settings.tapParagraphToComment);
@@ -349,8 +353,84 @@ export class ReaderView {
     this.manga.attachDocument(doc);
     this.pageCurl.precacheDocumentSvg(doc);
     this.attachCurlTouchToDoc(doc);
+    const docCtrl = this.docCurlAborts.get(doc);
+    if (docCtrl) {
+      doc.addEventListener('keydown', (e) => this.handleReaderKeydown(e), { signal: docCtrl.signal });
+      doc.addEventListener('wheel', (e) => this.handleReaderWheel(e), {
+        passive: false,
+        signal: docCtrl.signal,
+      });
+    }
     if (this.book.isMangaMode && this.book.mangaBleed) {
       this.manga.applyBleedCss(doc);
+    }
+  }
+
+  private bindDesktopNavigation(): void {
+    this.desktopInputAbort?.abort();
+    const ctrl = new AbortController();
+    this.desktopInputAbort = ctrl;
+    window.addEventListener('keydown', (e) => this.handleReaderKeydown(e), { signal: ctrl.signal });
+    this.stageEl.addEventListener('wheel', (e) => this.handleReaderWheel(e), {
+      passive: false,
+      signal: ctrl.signal,
+    });
+  }
+
+  private handleReaderKeydown(e: KeyboardEvent): void {
+    this.readingTracker.notifyActivity();
+    const active = document.activeElement as HTMLElement | null;
+    const evtTarget = e.target as HTMLElement | null;
+    const isTyping = [active, evtTarget].some(
+      (el) =>
+        el &&
+        (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
+    );
+    if (isTyping) return;
+
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (!this.hasOpenOverlay()) {
+        this.toggleHud(!this.hudVisible);
+      }
+      return;
+    }
+
+    if (this.sheetBackdropEl || this.spreadModal) return;
+
+    const rtl = Boolean(this.book.isMangaMode && this.book.mangaRtl);
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'PageDown' || e.key === ' ') {
+      e.preventDefault();
+      void this.turnPageWithAnimation(rtl ? 'prev' : 'next');
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'PageUp') {
+      e.preventDefault();
+      void this.turnPageWithAnimation(rtl ? 'next' : 'prev');
+    }
+  }
+
+  private handleReaderWheel(e: WheelEvent): void {
+    if (
+      this.settings.flow !== 'paginated' ||
+      this.mangaScroll ||
+      this.sheetBackdropEl ||
+      this.spreadModal ||
+      e.ctrlKey ||
+      e.metaKey ||
+      Math.abs(e.deltaY) < 20
+    ) {
+      return;
+    }
+    e.preventDefault();
+    const now = Date.now();
+    if (now - this.lastWheelTurnAt < 260) return;
+    this.lastWheelTurnAt = now;
+    this.readingTracker.notifyActivity();
+
+    const rtl = Boolean(this.book.isMangaMode && this.book.mangaRtl);
+    if (e.deltaY > 0) {
+      void this.turnPageWithAnimation(rtl ? 'prev' : 'next');
+    } else {
+      void this.turnPageWithAnimation(rtl ? 'next' : 'prev');
     }
   }
 
@@ -1997,9 +2077,19 @@ export class ReaderView {
   public close(): void {
     this.focusGuardAbort?.abort();
     this.focusGuardAbort = null;
+    this.desktopInputAbort?.abort();
+    this.desktopInputAbort = null;
     void setNativeSelectionMenuSuppressed(false);
     if (this.saveProgressTimer) clearTimeout(this.saveProgressTimer);
-    void this.readingTracker.stop();
+    const trackerStop = this.readingTracker.stop();
+    if (isLanClientActive()) {
+      void pushStateToPhone({ keepalive: true });
+      void trackerStop.finally(() => {
+        void pushStateToPhone({ keepalive: true });
+      });
+    } else {
+      void trackerStop;
+    }
     this.finishBannerEl?.remove();
     this.finishBannerEl = null;
     for (const ctrl of this.docCurlAborts.values()) ctrl.abort();

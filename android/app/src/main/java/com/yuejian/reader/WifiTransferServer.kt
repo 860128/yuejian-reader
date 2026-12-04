@@ -7,6 +7,7 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
@@ -30,6 +31,9 @@ import java.util.concurrent.atomic.AtomicInteger
 class WifiTransferServer(
     private val context: Context,
     private val booksDir: File,
+    private val syncStateFile: File,
+    private val syncIncomingFile: File,
+    private val onSyncStatePushed: () -> Unit,
     private val onFileUploaded: (file: File, originalName: String, fileSize: Long) -> Unit
 ) {
     companion object {
@@ -37,6 +41,7 @@ class WifiTransferServer(
         private const val START_PORT = 8899
         private const val MAX_PORT = 8915
         private const val MAX_HEADER_BYTES = 64 * 1024
+        private const val MAX_SYNC_BODY_BYTES = 30L * 1024 * 1024
         private const val STREAM_BUFFER_SIZE = 65536
         private const val SOCKET_TIMEOUT_MS = 60_000
 
@@ -114,6 +119,7 @@ class WifiTransferServer(
 
     private val running = AtomicBoolean(false)
     private val uploadedCounter = AtomicInteger(0)
+    private val syncLock = Any()
 
     private var serverSocket: ServerSocket? = null
     private var executor: ExecutorService? = null
@@ -253,10 +259,15 @@ class WifiTransferServer(
             val query = if (qIndex >= 0) rawTarget.substring(qIndex + 1) else ""
 
             when {
-                method == "GET" && (path == "/" || path == "/index.html") -> servePortalHtml(output)
-                method == "GET" && path == "/api/ping" -> sendJson(output, 200, "OK", """{"ok":true,"app":"YueJian"}""")
+                method == "GET" && (path == "/" || path == "/index.html") -> servePublicAsset(output, "index.html")
+                method == "GET" && (path == "/upload" || path == "/portal" || path == "/upload.html") -> servePortalHtml(output)
+                method == "GET" && path == "/api/ping" -> sendJson(output, 200, "OK", """{"ok":true,"app":"YueJian","mode":"lan-host","version":"2.1.0"}""")
                 method == "GET" && path == "/api/books" -> serveBooksList(output)
+                method == "GET" && path == "/api/book-file" -> serveBookFile(output, query)
+                method == "GET" && path == "/api/sync/state" -> serveSyncState(output)
+                method == "POST" && path == "/api/sync/push" -> handleSyncPush(input, output, headers)
                 method == "POST" && path == "/api/upload" -> handleUpload(input, output, query, headers)
+                method == "GET" -> servePublicAsset(output, path.removePrefix("/"))
                 else -> sendJson(output, 404, "Not Found", """{"ok":false,"error":"Route not found"}""")
             }
         } catch (e: SocketTimeoutException) {
@@ -312,6 +323,184 @@ class WifiTransferServer(
             return
         }
         sendResponse(output, 200, "OK", "text/html; charset=utf-8", htmlBytes)
+    }
+
+    private fun servePublicAsset(output: OutputStream, relPath: String) {
+        val cleanPath = relPath.trimStart('/')
+        if (cleanPath.isEmpty() || cleanPath.contains("..") || cleanPath.contains('\\')) {
+            sendJson(output, 403, "Forbidden", """{"ok":false,"error":"Invalid asset path"}""")
+            return
+        }
+
+        val assetPath = "public/$cleanPath"
+        val assetBytes = try {
+            context.assets.open(assetPath).use { it.readBytes() }
+        } catch (_: IOException) {
+            sendJson(output, 404, "Not Found", """{"ok":false,"error":"Asset not found"}""")
+            return
+        }
+
+        sendResponse(output, 200, "OK", guessContentType(cleanPath), assetBytes)
+    }
+
+    private fun guessContentType(fileName: String): String {
+        val lower = fileName.lowercase(Locale.ROOT)
+        return when {
+            lower.endsWith(".html") || lower.endsWith(".htm") -> "text/html; charset=utf-8"
+            lower.endsWith(".js") || lower.endsWith(".mjs") -> "application/javascript; charset=utf-8"
+            lower.endsWith(".css") -> "text/css; charset=utf-8"
+            lower.endsWith(".json") -> "application/json; charset=utf-8"
+            lower.endsWith(".svg") -> "image/svg+xml"
+            lower.endsWith(".wasm") -> "application/wasm"
+            lower.endsWith(".png") -> "image/png"
+            lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
+            lower.endsWith(".webp") -> "image/webp"
+            lower.endsWith(".woff") -> "font/woff"
+            lower.endsWith(".woff2") -> "font/woff2"
+            lower.endsWith(".epub") -> "application/epub+zip"
+            lower.endsWith(".pdf") -> "application/pdf"
+            lower.endsWith(".txt") -> "text/plain; charset=utf-8"
+            else -> "application/octet-stream"
+        }
+    }
+
+    private fun serveBookFile(output: OutputStream, query: String) {
+        val requestedPath = extractQueryParam(query, "path")
+        val requestedName = extractQueryParam(query, "name")
+        if (requestedPath.isNullOrBlank() && requestedName.isNullOrBlank()) {
+            sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Missing path or name parameter"}""")
+            return
+        }
+
+        if (!booksDir.exists()) {
+            booksDir.mkdirs()
+        }
+
+        val targetFile = if (!requestedPath.isNullOrBlank()) {
+            File(requestedPath)
+        } else {
+            File(booksDir, requestedName!!)
+        }
+
+        try {
+            val booksDirCanonical = booksDir.canonicalPath
+            val targetCanonical = targetFile.canonicalPath
+            if (!targetCanonical.startsWith(booksDirCanonical + File.separator)) {
+                sendJson(output, 403, "Forbidden", """{"ok":false,"error":"Access denied"}""")
+                return
+            }
+            if (!targetFile.exists() || !targetFile.isFile) {
+                sendJson(output, 404, "Not Found", """{"ok":false,"error":"Book file not found"}""")
+                return
+            }
+
+            val length = targetFile.length()
+            val header = buildString {
+                append("HTTP/1.1 200 OK\r\n")
+                append("Content-Type: ").append(guessContentType(targetFile.name)).append("\r\n")
+                append("Content-Length: ").append(length).append("\r\n")
+                append("Access-Control-Allow-Origin: *\r\n")
+                append("Cache-Control: private, max-age=300\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            output.write(header.toByteArray(StandardCharsets.US_ASCII))
+
+            val buffer = ByteArray(STREAM_BUFFER_SIZE)
+            FileInputStream(targetFile).use { fis ->
+                while (true) {
+                    val read = fis.read(buffer)
+                    if (read == -1) break
+                    output.write(buffer, 0, read)
+                }
+            }
+            output.flush()
+        } catch (e: IOException) {
+            Log.w(TAG, "Error streaming book file: ${e.message}")
+        }
+    }
+
+    private fun serveSyncState(output: OutputStream) {
+        val bytes = synchronized(syncLock) {
+            if (syncStateFile.exists() && syncStateFile.isFile) {
+                try {
+                    syncStateFile.readBytes()
+                } catch (_: IOException) {
+                    null
+                }
+            } else {
+                null
+            }
+        }
+        if (bytes == null || bytes.isEmpty()) {
+            sendJson(output, 200, "OK", """{"version":2,"empty":true}""")
+            return
+        }
+        sendResponse(output, 200, "OK", "application/json; charset=utf-8", bytes)
+    }
+
+    private fun handleSyncPush(
+        input: BufferedInputStream,
+        output: OutputStream,
+        headers: Map<String, String>
+    ) {
+        val contentLength = headers["content-length"]?.toLongOrNull()
+        if (contentLength == null || contentLength < 2L || contentLength > MAX_SYNC_BODY_BYTES) {
+            sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Invalid sync payload size"}""")
+            return
+        }
+
+        if (headers["expect"]?.equals("100-continue", ignoreCase = true) == true) {
+            output.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
+            output.flush()
+        }
+
+        val bodyBytes = ByteArray(contentLength.toInt())
+        var offset = 0
+        while (offset < bodyBytes.size) {
+            val read = input.read(bodyBytes, offset, bodyBytes.size - offset)
+            if (read == -1) {
+                throw EOFException("Unexpected EOF reading sync payload")
+            }
+            offset += read
+        }
+
+        val jsonText = String(bodyBytes, StandardCharsets.UTF_8).trim()
+        if (!jsonText.startsWith("{")) {
+            sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Sync payload must be a JSON object"}""")
+            return
+        }
+
+        val encoded = jsonText.toByteArray(StandardCharsets.UTF_8)
+        synchronized(syncLock) {
+            syncStateFile.parentFile?.mkdirs()
+            writeBytesAtomically(syncIncomingFile, encoded)
+            writeBytesAtomically(syncStateFile, encoded)
+        }
+
+        try {
+            onSyncStatePushed()
+        } catch (e: Exception) {
+            Log.e(TAG, "onSyncStatePushed callback failed", e)
+        }
+
+        val now = System.currentTimeMillis()
+        sendJson(output, 200, "OK", """{"ok":true,"syncedAt":$now}""")
+    }
+
+    private fun writeBytesAtomically(target: File, data: ByteArray) {
+        val tmp = File(target.parentFile, ".tmp_${target.name}_${UUID.randomUUID()}")
+        FileOutputStream(tmp).use { fos ->
+            fos.write(data)
+            fos.flush()
+        }
+        if (!tmp.renameTo(target)) {
+            tmp.inputStream().use { src ->
+                FileOutputStream(target).use { dst ->
+                    src.copyTo(dst, STREAM_BUFFER_SIZE)
+                }
+            }
+            tmp.delete()
+        }
     }
 
     private fun serveBooksList(output: OutputStream) {

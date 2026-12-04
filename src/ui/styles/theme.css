@@ -1078,6 +1078,82 @@ body {
   pointer-events: none;
 }
 
+/* LAN Host Server Live Badge & Desktop Web Bar */
+.yj-nav-item {
+  position: relative;
+}
 
+.yj-nav-live-dot {
+  position: absolute;
+  top: 6px;
+  right: calc(50% - 14px);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 0 2px var(--yj-card-bg);
+}
 
+.yj-lan-bar {
+  position: sticky;
+  top: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 16px;
+  background: var(--yj-card-bg);
+  border-bottom: 1px solid var(--yj-border);
+  font-size: 12px;
+  color: var(--yj-text-secondary);
+}
+
+.yj-lan-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.yj-lan-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #10b981;
+  flex-shrink: 0;
+}
+
+.yj-lan-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Responsive Desktop Layout (>= 860px) */
+@media (min-width: 860px) {
+  #app-main {
+    max-width: 1080px;
+    margin: 0 auto;
+  }
+
+  .yj-book-grid {
+    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+    gap: 22px;
+  }
+
+  .yj-bottom-nav {
+    max-width: 1080px;
+    left: 50%;
+    transform: translateX(-50%);
+    border-left: 1px solid var(--yj-border);
+    border-right: 1px solid var(--yj-border);
+    border-radius: 14px 14px 0 0;
+    box-shadow: var(--yj-shadow);
+  }
+}
 

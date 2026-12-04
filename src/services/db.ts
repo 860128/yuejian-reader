@@ -10,6 +10,67 @@ import { classifyBook, estimateWordCount, isLikelyMangaVolume, isMangaBook } fro
 
 const DB_NAME = 'yuejian_db_v1';
 const DB_VERSION = 2;
+const DELETED_ANNS_KEY = 'yj_deleted_ann_ids';
+
+const dbMutateListeners = new Set<() => void>();
+let suppressMutateNotify = false;
+
+export function onDbMutated(cb: () => void): () => void {
+  dbMutateListeners.add(cb);
+  return () => {
+    dbMutateListeners.delete(cb);
+  };
+}
+
+function notifyDbMutated(): void {
+  if (suppressMutateNotify) return;
+  for (const cb of dbMutateListeners) {
+    try {
+      cb();
+    } catch (e) {
+      console.warn('onDbMutated listener error:', e);
+    }
+  }
+}
+
+export function getDeletedAnnotationIds(): string[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(DELETED_ANNS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeDeletedAnnotationIds(ids: string[]): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(DELETED_ANNS_KEY, JSON.stringify(ids.slice(-500)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function recordDeletedAnnotationId(id: string): void {
+  if (!id) return;
+  const current = getDeletedAnnotationIds();
+  if (!current.includes(id)) {
+    writeDeletedAnnotationIds([...current, id]);
+  }
+}
+
+export function mergeDeletedAnnotationIds(remoteIds: string[]): Set<string> {
+  const merged = new Set<string>(getDeletedAnnotationIds());
+  for (const id of remoteIds) {
+    if (typeof id === 'string' && id) merged.add(id);
+  }
+  const arr = Array.from(merged);
+  writeDeletedAnnotationIds(arr);
+  return new Set(arr.slice(-500));
+}
 
 export function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -87,7 +148,10 @@ export async function saveBook(book: BookRecord): Promise<void> {
     const tx = db.transaction('books', 'readwrite');
     const store = tx.objectStore('books');
     const req = store.put(book);
-    req.onsuccess = () => resolve();
+    req.onsuccess = () => {
+      notifyDbMutated();
+      resolve();
+    };
     req.onerror = () => reject(req.error);
   });
 }
@@ -102,7 +166,10 @@ export async function deleteBook(
   return new Promise((resolve, reject) => {
     const tx = db.transaction(['books', 'annotations', 'bookBlobs'], 'readwrite');
     tx.onerror = () => reject(tx.error);
-    tx.oncomplete = () => resolve();
+    tx.oncomplete = () => {
+      notifyDbMutated();
+      resolve();
+    };
 
     const booksStore = tx.objectStore('books');
     if (!keepFile) {
@@ -175,7 +242,10 @@ export async function restoreBookToShelf(id: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction('books', 'readwrite');
     tx.onerror = () => reject(tx.error);
-    tx.oncomplete = () => resolve();
+    tx.oncomplete = () => {
+      notifyDbMutated();
+      resolve();
+    };
     const store = tx.objectStore('books');
     const req = store.get(id);
     req.onsuccess = () => {
@@ -224,7 +294,10 @@ export async function saveShelf(shelf: ShelfGroup): Promise<void> {
     const tx = db.transaction('shelves', 'readwrite');
     const store = tx.objectStore('shelves');
     const req = store.put(shelf);
-    req.onsuccess = () => resolve();
+    req.onsuccess = () => {
+      notifyDbMutated();
+      resolve();
+    };
     req.onerror = () => reject(req.error);
   });
 }
@@ -235,7 +308,10 @@ export async function deleteShelf(id: string): Promise<void> {
     const tx = db.transaction('shelves', 'readwrite');
     const store = tx.objectStore('shelves');
     const req = store.delete(id);
-    req.onsuccess = () => resolve();
+    req.onsuccess = () => {
+      notifyDbMutated();
+      resolve();
+    };
     req.onerror = () => reject(req.error);
   });
 }
@@ -276,6 +352,7 @@ export async function saveAnnotation(ann: AnnotationItem): Promise<void> {
       } catch (e) {
         console.warn('Failed to recalc notes count:', e);
       }
+      notifyDbMutated();
       resolve();
     };
     req.onerror = () => reject(req.error);
@@ -293,6 +370,7 @@ export async function deleteAnnotation(id: string): Promise<void> {
     const store = tx.objectStore('annotations');
     const req = store.delete(id);
     req.onsuccess = async () => {
+      recordDeletedAnnotationId(id);
       if (target) {
         try {
           await recalcBookNotesCount(target.bookId);
@@ -300,6 +378,7 @@ export async function deleteAnnotation(id: string): Promise<void> {
           console.warn('Failed to recalc notes count:', e);
         }
       }
+      notifyDbMutated();
       resolve();
     };
     req.onerror = () => reject(req.error);
@@ -412,7 +491,10 @@ export async function addReadingSeconds(
   return new Promise((resolve, reject) => {
     const tx = db.transaction(['readingLogs', 'books'], 'readwrite');
     tx.onerror = () => reject(tx.error);
-    tx.oncomplete = () => resolve();
+    tx.oncomplete = () => {
+      notifyDbMutated();
+      resolve();
+    };
 
     const logStore = tx.objectStore('readingLogs');
     const logReq = logStore.get(logId);
@@ -498,7 +580,10 @@ export async function saveUserProfile(profile: UserProfile): Promise<void> {
     const tx = db.transaction('settings', 'readwrite');
     const store = tx.objectStore('settings');
     const req = store.put({ key: 'profile', value: profile });
-    req.onsuccess = () => resolve();
+    req.onsuccess = () => {
+      notifyDbMutated();
+      resolve();
+    };
     req.onerror = () => reject(req.error);
   });
 }
@@ -860,4 +945,413 @@ export async function importBackupJson(
       });
     }
   });
+}
+
+function bookFreshness(book: Partial<BookRecord>): number {
+  return Math.max(
+    book.lastReadAt || 0,
+    book.removedAt || 0,
+    book.finishedAt || 0,
+    book.addedAt || 0
+  );
+}
+
+export function mergeBookPair(local: BookRecord, remote: BookRecord): BookRecord {
+  const remoteFresher = bookFreshness(remote) > bookFreshness(local);
+  const primary = remoteFresher ? remote : local;
+  const secondary = remoteFresher ? local : remote;
+
+  const isRemoved = Boolean(primary.isRemoved);
+  return {
+    ...secondary,
+    ...primary,
+    id: local.id,
+    nativePath: local.nativePath || remote.nativePath,
+    coverDataUrl: local.coverDataUrl || remote.coverDataUrl,
+    wordCount:
+      isMangaBook({
+        format: primary.format || 'epub',
+        isMangaMode: primary.isMangaMode,
+        category: primary.category,
+        shelfIds: primary.shelfIds,
+      })
+        ? 0
+        : Math.max(local.wordCount || 0, remote.wordCount || 0),
+    readingSeconds: Math.max(local.readingSeconds || 0, remote.readingSeconds || 0),
+    addedAt: Math.min(local.addedAt || Date.now(), remote.addedAt || Date.now()),
+    lastReadAt: Math.max(local.lastReadAt || 0, remote.lastReadAt || 0),
+    isRemoved,
+    removedAt: isRemoved ? primary.removedAt ?? secondary.removedAt : undefined,
+    fileKept: isRemoved ? (primary.fileKept ?? secondary.fileKept) : undefined,
+    contentHash: local.contentHash || remote.contentHash,
+  };
+}
+
+export function mergeAnnotationPair(local: AnnotationItem, remote: AnnotationItem): AnnotationItem {
+  const remoteFresher = (remote.updatedAt || remote.createdAt || 0) > (local.updatedAt || local.createdAt || 0);
+  const primary = remoteFresher ? remote : local;
+  const secondary = remoteFresher ? local : remote;
+
+  const thoughtMap = new Map<string, AnnotationItem['thoughts'][number]>();
+  for (const th of [...(local.thoughts || []), ...(remote.thoughts || [])]) {
+    if (!th || typeof th.id !== 'string' || !th.id) continue;
+    const prev = thoughtMap.get(th.id);
+    if (!prev || (th.updatedAt || th.createdAt || 0) >= (prev.updatedAt || prev.createdAt || 0)) {
+      thoughtMap.set(th.id, th);
+    }
+  }
+  const mergedThoughts = Array.from(thoughtMap.values()).sort(
+    (a, b) => (a.createdAt || 0) - (b.createdAt || 0)
+  );
+
+  return {
+    ...secondary,
+    ...primary,
+    id: local.id,
+    bookId: local.bookId,
+    thoughts: mergedThoughts,
+    createdAt: Math.min(local.createdAt || Date.now(), remote.createdAt || Date.now()),
+    updatedAt: Math.max(local.updatedAt || 0, remote.updatedAt || 0),
+  };
+}
+
+export async function exportLanSyncStateJson(): Promise<string> {
+  const [books, shelves, annotations, readingLogs, profile] = await Promise.all([
+    getAllBooks({ includeRemoved: true }),
+    getAllShelves(),
+    getAllAnnotations(),
+    getAllReadingLogs(),
+    getUserProfile(),
+  ]);
+
+  return JSON.stringify({
+    version: 2,
+    exportedAt: Date.now(),
+    books,
+    shelves,
+    annotations,
+    deletedAnnotationIds: getDeletedAnnotationIds(),
+    readingLogs,
+    profile,
+  });
+}
+
+export async function mergeLanSyncStateJson(
+  jsonStr: string
+): Promise<{ booksMerged: number; annotationsMerged: number; logsMerged: number }> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonStr);
+  } catch {
+    return { booksMerged: 0, annotationsMerged: 0, logsMerged: 0 };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { booksMerged: 0, annotationsMerged: 0, logsMerged: 0 };
+  }
+
+  const data = parsed as {
+    empty?: boolean;
+    books?: unknown;
+    shelves?: unknown;
+    annotations?: unknown;
+    deletedAnnotationIds?: unknown;
+    readingLogs?: unknown;
+    profile?: unknown;
+  };
+  if (data.empty) {
+    return { booksMerged: 0, annotationsMerged: 0, logsMerged: 0 };
+  }
+
+  const rawDeletedIds = Array.isArray(data.deletedAnnotationIds)
+    ? data.deletedAnnotationIds.filter((id): id is string => typeof id === 'string')
+    : [];
+  const deletedSet = mergeDeletedAnnotationIds(rawDeletedIds);
+
+  const rawBooks = Array.isArray(data.books) ? data.books : [];
+  const rawShelves = Array.isArray(data.shelves) ? data.shelves : [];
+  const rawAnns = Array.isArray(data.annotations) ? data.annotations : [];
+  const rawLogs = Array.isArray(data.readingLogs) ? data.readingLogs : [];
+
+  suppressMutateNotify = true;
+  try {
+    const [localBooks, localShelves, localAnns, localLogs, localProfile] = await Promise.all([
+      getAllBooks({ includeRemoved: true }),
+      getAllShelves(),
+      getAllAnnotations(),
+      getAllReadingLogs(),
+      getUserProfile(),
+    ]);
+
+    const bookMap = new Map<string, BookRecord>();
+    const hashToBookId = new Map<string, string>();
+    const remoteToLocalBookId = new Map<string, string>();
+
+    for (const lb of localBooks) {
+      bookMap.set(lb.id, lb);
+      if (lb.contentHash) hashToBookId.set(lb.contentHash, lb.id);
+    }
+
+    let booksMerged = 0;
+    for (const item of rawBooks) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Partial<BookRecord>;
+      if (typeof r.id !== 'string' || !r.id || typeof r.title !== 'string') continue;
+
+      const format = r.format || 'epub';
+      const fileSize = typeof r.fileSize === 'number' ? r.fileSize : 0;
+      const shelfIds = Array.isArray(r.shelfIds) ? r.shelfIds : ['reading'];
+      const resolvedCategory =
+        r.category ||
+        classifyBook({
+          title: r.title,
+          author: typeof r.author === 'string' ? r.author : undefined,
+          publisher: r.publisher,
+          format,
+          isMangaMode: r.isMangaMode,
+          fileName: r.fileName,
+          fileSize,
+        });
+      const resolvedManga =
+        isMangaBook({
+          format,
+          isMangaMode: r.isMangaMode,
+          category: resolvedCategory,
+          shelfIds,
+        }) ||
+        isLikelyMangaVolume({
+          title: r.title,
+          fileName: r.fileName,
+          format,
+          fileSize,
+        });
+
+      const normalizedRemote: BookRecord = {
+        ...r,
+        id: r.id,
+        title: r.title,
+        author: typeof r.author === 'string' ? r.author : '未知作者',
+        format,
+        fileSize,
+        fileName: typeof r.fileName === 'string' ? r.fileName : `${r.title}.epub`,
+        shelfIds,
+        addedAt: typeof r.addedAt === 'number' ? r.addedAt : Date.now(),
+        lastReadAt: typeof r.lastReadAt === 'number' ? r.lastReadAt : Date.now(),
+        progress: typeof r.progress === 'number' ? r.progress : 0,
+        notesCount: typeof r.notesCount === 'number' ? r.notesCount : 0,
+        isMangaMode: resolvedManga ? true : r.isMangaMode,
+        category: resolvedManga ? '漫画绘本' : resolvedCategory,
+        wordCount: resolvedManga
+          ? 0
+          : typeof r.wordCount === 'number'
+            ? r.wordCount
+            : estimateWordCount({
+                format,
+                fileSize,
+                isMangaMode: r.isMangaMode,
+                category: resolvedCategory,
+              }),
+        readingSeconds: typeof r.readingSeconds === 'number' ? r.readingSeconds : 0,
+        isFinished: typeof r.isFinished === 'boolean' ? r.isFinished : false,
+      };
+
+      const matchedLocalId =
+        bookMap.has(normalizedRemote.id)
+          ? normalizedRemote.id
+          : normalizedRemote.contentHash
+            ? hashToBookId.get(normalizedRemote.contentHash)
+            : undefined;
+
+      if (matchedLocalId) {
+        remoteToLocalBookId.set(normalizedRemote.id, matchedLocalId);
+        const existingLocal = bookMap.get(matchedLocalId)!;
+        bookMap.set(matchedLocalId, mergeBookPair(existingLocal, normalizedRemote));
+      } else {
+        remoteToLocalBookId.set(normalizedRemote.id, normalizedRemote.id);
+        bookMap.set(normalizedRemote.id, normalizedRemote);
+        if (normalizedRemote.contentHash) {
+          hashToBookId.set(normalizedRemote.contentHash, normalizedRemote.id);
+        }
+      }
+      booksMerged++;
+    }
+
+    const shelfMap = new Map<string, ShelfGroup>();
+    for (const ls of localShelves) {
+      shelfMap.set(ls.id, ls);
+    }
+    for (const item of rawShelves) {
+      if (!item || typeof item !== 'object') continue;
+      const s = item as Partial<ShelfGroup>;
+      if (typeof s.id !== 'string' || !s.id || typeof s.name !== 'string') continue;
+      if (!shelfMap.has(s.id)) {
+        shelfMap.set(s.id, {
+          id: s.id,
+          name: s.name,
+          createdAt: typeof s.createdAt === 'number' ? s.createdAt : Date.now(),
+          sortOrder: typeof s.sortOrder === 'number' ? s.sortOrder : 0,
+        });
+      }
+    }
+
+    const annMap = new Map<string, AnnotationItem>();
+    const annsToDelete: string[] = [];
+    for (const la of localAnns) {
+      if (deletedSet.has(la.id)) {
+        annsToDelete.push(la.id);
+      } else {
+        annMap.set(la.id, la);
+      }
+    }
+
+    let annotationsMerged = 0;
+    for (const item of rawAnns) {
+      if (!item || typeof item !== 'object') continue;
+      const a = item as Partial<AnnotationItem>;
+      if (typeof a.id !== 'string' || !a.id || typeof a.bookId !== 'string' || !a.bookId) continue;
+      if (deletedSet.has(a.id)) continue;
+
+      const mappedBookId = remoteToLocalBookId.get(a.bookId) ?? a.bookId;
+      const normalizedAnn: AnnotationItem = {
+        ...a,
+        id: a.id,
+        bookId: mappedBookId,
+        cfi: typeof a.cfi === 'string' ? a.cfi : '',
+        sectionIndex: typeof a.sectionIndex === 'number' ? a.sectionIndex : 0,
+        selectedText: typeof a.selectedText === 'string' ? a.selectedText : '',
+        color: a.color || 'yellow',
+        style: a.style || 'highlight',
+        thoughts: Array.isArray(a.thoughts) ? a.thoughts : [],
+        createdAt: typeof a.createdAt === 'number' ? a.createdAt : Date.now(),
+        updatedAt: typeof a.updatedAt === 'number' ? a.updatedAt : Date.now(),
+      };
+
+      const existing = annMap.get(normalizedAnn.id);
+      annMap.set(
+        normalizedAnn.id,
+        existing ? mergeAnnotationPair(existing, normalizedAnn) : normalizedAnn
+      );
+      annotationsMerged++;
+    }
+
+    // Recompute notesCount for every book from merged annotations
+    const thoughtCountsByBook = new Map<string, number>();
+    for (const ann of annMap.values()) {
+      const prevCount = thoughtCountsByBook.get(ann.bookId) ?? 0;
+      thoughtCountsByBook.set(ann.bookId, prevCount + (ann.thoughts?.length || 0));
+    }
+    for (const [id, book] of bookMap.entries()) {
+      bookMap.set(id, {
+        ...book,
+        notesCount: thoughtCountsByBook.get(id) ?? 0,
+      });
+    }
+
+    const logMap = new Map<string, ReadingDailyLog>();
+    for (const ll of localLogs) {
+      logMap.set(ll.id, ll);
+    }
+    let logsMerged = 0;
+    for (const item of rawLogs) {
+      if (!item || typeof item !== 'object') continue;
+      const l = item as Partial<ReadingDailyLog>;
+      if (typeof l.id !== 'string' || !l.id || typeof l.dateKey !== 'string' || typeof l.bookId !== 'string') {
+        continue;
+      }
+      const mappedBookId = remoteToLocalBookId.get(l.bookId) ?? l.bookId;
+      const canonicalId = `${l.dateKey}__${mappedBookId}`;
+      const existing = logMap.get(canonicalId);
+      const seconds = Math.max(
+        existing?.seconds || 0,
+        typeof l.seconds === 'number' && l.seconds > 0 ? l.seconds : 0
+      );
+      const updatedAt = Math.max(
+        existing?.updatedAt || 0,
+        typeof l.updatedAt === 'number' ? l.updatedAt : Date.now()
+      );
+      logMap.set(canonicalId, {
+        id: canonicalId,
+        dateKey: l.dateKey,
+        yearMonth: typeof l.yearMonth === 'string' ? l.yearMonth : l.dateKey.slice(0, 7),
+        year: typeof l.year === 'string' ? l.year : l.dateKey.slice(0, 4),
+        bookId: mappedBookId,
+        seconds,
+        updatedAt,
+      });
+      logsMerged++;
+    }
+
+    const secondsByBook = new Map<string, number>();
+    for (const log of logMap.values()) {
+      secondsByBook.set(log.bookId, (secondsByBook.get(log.bookId) ?? 0) + (log.seconds || 0));
+    }
+    for (const [id, book] of bookMap.entries()) {
+      const summed = secondsByBook.get(id) ?? 0;
+      if (summed > (book.readingSeconds || 0)) {
+        bookMap.set(id, { ...book, readingSeconds: summed });
+      }
+    }
+
+    let mergedProfile: UserProfile | null = null;
+    if (data.profile && typeof data.profile === 'object' && !Array.isArray(data.profile)) {
+      const rp = data.profile as Partial<UserProfile>;
+      const remoteNick = typeof rp.nickname === 'string' && rp.nickname.trim() ? rp.nickname.trim() : '';
+      const remoteAvatar = typeof rp.avatarText === 'string' && rp.avatarText.trim() ? rp.avatarText.trim() : '';
+      mergedProfile = {
+        nickname:
+          localProfile.nickname && localProfile.nickname !== '书友'
+            ? localProfile.nickname
+            : remoteNick || localProfile.nickname || '书友',
+        avatarText:
+          localProfile.avatarText && localProfile.avatarText !== '阅'
+            ? localProfile.avatarText
+            : remoteAvatar || localProfile.avatarText || '阅',
+        joinedAt: Math.min(
+          localProfile.joinedAt || Date.now(),
+          typeof rp.joinedAt === 'number' ? rp.joinedAt : Date.now()
+        ),
+      };
+    }
+
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(
+        ['books', 'shelves', 'annotations', 'readingLogs', 'settings'],
+        'readwrite'
+      );
+      tx.onerror = () => reject(tx.error);
+      tx.oncomplete = () => resolve();
+
+      const bookStore = tx.objectStore('books');
+      for (const b of bookMap.values()) {
+        bookStore.put(b);
+      }
+
+      const shelfStore = tx.objectStore('shelves');
+      for (const s of shelfMap.values()) {
+        shelfStore.put(s);
+      }
+
+      const annStore = tx.objectStore('annotations');
+      for (const delId of annsToDelete) {
+        annStore.delete(delId);
+      }
+      for (const a of annMap.values()) {
+        annStore.put(a);
+      }
+
+      const logStore = tx.objectStore('readingLogs');
+      for (const l of logMap.values()) {
+        logStore.put(l);
+      }
+
+      if (mergedProfile) {
+        tx.objectStore('settings').put({ key: 'profile', value: mergedProfile });
+      }
+    });
+
+    return { booksMerged, annotationsMerged, logsMerged };
+  } finally {
+    suppressMutateNotify = false;
+  }
 }

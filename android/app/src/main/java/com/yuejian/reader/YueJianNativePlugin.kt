@@ -32,11 +32,14 @@ class YueJianNativePlugin : Plugin() {
         private const val TAG = "YueJianNativePlugin"
         private const val COPY_BUFFER_SIZE = 65536
         private const val PENDING_MANIFEST_FILE = "pending_uploads.json"
+        private const val LAN_SYNC_STATE_FILE = "lan_sync_state.json"
+        private const val LAN_SYNC_INCOMING_FILE = "lan_sync_incoming.json"
         private const val WAKE_LOCK_TIMEOUT_MS = 4 * 60 * 60 * 1000L // 4 hours max safety cap
     }
 
     private val serverLock = Any()
     private val pendingLock = Any()
+    private val syncFileLock = Any()
     private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 
     private var wifiServer: WifiTransferServer? = null
@@ -69,7 +72,20 @@ class YueJianNativePlugin : Plugin() {
                 acquireLocks()
 
                 val booksDir = getBooksDir()
-                val server = WifiTransferServer(context, booksDir) { file, originalName, fileSize ->
+                val syncStateFile = File(context.filesDir, LAN_SYNC_STATE_FILE)
+                val syncIncomingFile = File(context.filesDir, LAN_SYNC_INCOMING_FILE)
+                val server = WifiTransferServer(
+                    context,
+                    booksDir,
+                    syncStateFile,
+                    syncIncomingFile,
+                    {
+                        val ev = JSObject().apply {
+                            put("pushedAt", System.currentTimeMillis())
+                        }
+                        notifyListeners("lanSyncPushed", ev)
+                    }
+                ) { file, originalName, fileSize ->
                     val uploadedAt = System.currentTimeMillis()
                     val nativePath = file.absolutePath
                     recordPendingUpload(originalName, nativePath, fileSize, uploadedAt)
@@ -242,6 +258,66 @@ class YueJianNativePlugin : Plugin() {
 
         removePendingUpload(nativePath)
         call.resolve()
+    }
+
+    @PluginMethod
+    fun updateLanSyncState(call: PluginCall) {
+        val stateJson = call.getString("stateJson")
+        if (stateJson.isNullOrEmpty()) {
+            call.reject("Missing stateJson")
+            return
+        }
+
+        try {
+            val bytes = stateJson.toByteArray(Charsets.UTF_8)
+            synchronized(syncFileLock) {
+                val target = File(context.filesDir, LAN_SYNC_STATE_FILE)
+                val tmp = File(context.filesDir, ".tmp_${LAN_SYNC_STATE_FILE}_${UUID.randomUUID()}")
+                FileOutputStream(tmp).use { fos ->
+                    fos.write(bytes)
+                    fos.flush()
+                }
+                if (!tmp.renameTo(target)) {
+                    tmp.inputStream().use { src ->
+                        FileOutputStream(target).use { dst ->
+                            src.copyTo(dst, COPY_BUFFER_SIZE)
+                        }
+                    }
+                    tmp.delete()
+                }
+            }
+            call.resolve(JSObject().apply { put("ok", true) })
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to update LAN sync state", e)
+            call.reject("Failed to write LAN sync state: ${e.message}", e)
+        }
+    }
+
+    @PluginMethod
+    fun consumePendingLanSync(call: PluginCall) {
+        try {
+            val pendingText = synchronized(syncFileLock) {
+                val incoming = File(context.filesDir, LAN_SYNC_INCOMING_FILE)
+                if (incoming.exists() && incoming.isFile) {
+                    val text = incoming.readText(Charsets.UTF_8)
+                    incoming.delete()
+                    text
+                } else {
+                    null
+                }
+            }
+            if (pendingText == null) {
+                call.resolve(JSObject().apply { put("hasPending", false) })
+            } else {
+                call.resolve(JSObject().apply {
+                    put("hasPending", true)
+                    put("stateJson", pendingText)
+                })
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to consume pending LAN sync", e)
+            call.reject("Failed to read pending LAN sync: ${e.message}", e)
+        }
     }
 
     override fun handleOnDestroy() {

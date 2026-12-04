@@ -15,9 +15,15 @@ export interface YueJianNativeInterface {
   listPendingUploads(): Promise<{ uploads: BookUploadedEvent[] }>;
   acknowledgeUpload(options: { nativePath: string }): Promise<void>;
   setSuppressSelectionMenu(options: { suppressed: boolean }): Promise<{ suppressed: boolean }>;
+  updateLanSyncState(options: { stateJson: string }): Promise<{ ok: boolean }>;
+  consumePendingLanSync(): Promise<{ hasPending: boolean; stateJson?: string }>;
   addListener(
     eventName: 'bookUploaded',
     listenerFunc: (event: BookUploadedEvent) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'lanSyncPushed',
+    listenerFunc: (event: { pushedAt: number }) => void
   ): Promise<PluginListenerHandle>;
 }
 
@@ -32,6 +38,12 @@ const DEFAULT_STOPPED_STATUS: WifiServerInfo = {
   port: 0,
   uploadedCount: 0,
 };
+
+let lanHostClientFlag = false;
+
+export function setLanHostClientFlag(active: boolean): void {
+  lanHostClientFlag = active;
+}
 
 export function isNativeAndroid(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
@@ -169,6 +181,20 @@ export async function loadBookFile(
     });
   }
 
+  if (!isNativeAndroid() && lanHostClientFlag && book.nativePath) {
+    const streamUrl = `${window.location.origin}/api/book-file?path=${encodeURIComponent(book.nativePath)}`;
+    const response = await fetch(streamUrl);
+    if (response.ok) {
+      const blob = await response.blob();
+      return new File([blob], book.fileName, {
+        type: blob.type || undefined,
+      });
+    }
+    if (!webBlobFallback) {
+      throw new Error(`无法从手机端读取书籍文件 (HTTP ${response.status}): ${book.fileName}`);
+    }
+  }
+
   if (webBlobFallback) {
     return new File([webBlobFallback], book.fileName, {
       type: webBlobFallback.type || undefined,
@@ -194,4 +220,30 @@ export async function setNativeSelectionMenuSuppressed(suppressed: boolean): Pro
   } catch {
     // ignore
   }
+}
+
+export async function updateLanSyncState(options: { stateJson: string }): Promise<{ ok: boolean }> {
+  if (!isNativeAndroid()) {
+    return { ok: false };
+  }
+  return YueJianNative.updateLanSyncState(options);
+}
+
+export async function consumePendingLanSync(): Promise<{ hasPending: boolean; stateJson?: string }> {
+  if (!isNativeAndroid()) {
+    return { hasPending: false };
+  }
+  return YueJianNative.consumePendingLanSync();
+}
+
+export async function onLanSyncPushed(
+  cb: (ev: { pushedAt: number }) => void
+): Promise<() => void> {
+  if (!isNativeAndroid()) {
+    return () => {};
+  }
+  const handle = await YueJianNative.addListener('lanSyncPushed', cb);
+  return () => {
+    void handle.remove().catch(() => {});
+  };
 }

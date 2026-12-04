@@ -1,10 +1,16 @@
 import QRCode from 'qrcode';
 import { BookRecord, BookUploadedEvent, WifiServerInfo } from '../types/models';
 import {
+  getLanLastSyncedAt,
+  isLanClientActive,
+  pullStateFromPhone,
+  syncPhoneSnapshotToNative,
+} from '../services/lanSync';
+import {
   isNativeAndroid,
+  onBookUploaded,
   startWifiServer,
   stopWifiServer,
-  onBookUploaded,
 } from '../services/nativeBridge';
 
 export class WifiTransferModal {
@@ -15,6 +21,8 @@ export class WifiTransferModal {
   private onClose?: () => void;
   private onFileReceived: (ev: BookUploadedEvent) => Promise<BookRecord | undefined>;
   private onOpenBook?: (book: BookRecord) => void;
+  private onServerStateChanged?: (running: boolean) => void;
+  private onSyncPulled?: () => Promise<void> | void;
 
   constructor(
     container: HTMLElement,
@@ -22,12 +30,16 @@ export class WifiTransferModal {
       onClose?: () => void;
       onFileReceived: (ev: BookUploadedEvent) => Promise<BookRecord | undefined>;
       onOpenBook?: (book: BookRecord) => void;
+      onServerStateChanged?: (running: boolean) => void;
+      onSyncPulled?: () => Promise<void> | void;
     }
   ) {
     this.container = container;
     this.onClose = opts.onClose;
     this.onFileReceived = opts.onFileReceived;
     this.onOpenBook = opts.onOpenBook;
+    this.onServerStateChanged = opts.onServerStateChanged;
+    this.onSyncPulled = opts.onSyncPulled;
   }
 
   public async show(): Promise<void> {
@@ -39,22 +51,76 @@ export class WifiTransferModal {
     card.className = 'yj-modal-card';
     card.style.maxWidth = '460px';
 
+    if (isLanClientActive()) {
+      const lastTs = getLanLastSyncedAt();
+      const lastText = lastTs > 0 ? new Date(lastTs).toLocaleTimeString() : '刚刚连接';
+      card.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <div style="font-size: 18px; font-weight: 700;">💻 已连接手机端</div>
+          <button id="yj-wifi-close" style="background:none; border:none; font-size:20px; cursor:pointer; color:var(--yj-text-secondary);">✕</button>
+        </div>
+        <div style="background:rgba(16, 185, 129, 0.12); color:#059669; padding:10px 12px; border-radius:10px; font-size:13px; line-height:1.6;">
+          <div><b>主机地址：</b>${window.location.origin}</div>
+          <div><b>上次同步：</b><span id="yj-lan-last-ts">${lastText}</span></div>
+        </div>
+        <div style="font-size:13px; color:var(--yj-text-secondary); line-height:1.6;">
+          电脑端阅读进度、划线、本章说想法、书单及阅读时长会自动实时回传到手机；你也可以点上方「⊕ 导入」或打开下方传书页把电脑里的书传到手机。
+        </div>
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          <button id="yj-lan-pull-now" class="yj-pill-btn-primary" style="width:100%; padding:11px; font-size:14px;">🔄 立即从手机同步</button>
+          <a href="/upload" target="_blank" class="yj-pill-btn-outline" style="width:100%; padding:10px; font-size:13px; text-align:center; text-decoration:none; display:block;">📤 打开批量拖拽传书页 (/upload) ↗</a>
+          <button id="yj-wifi-minimize" class="yj-small-btn" style="width:100%; padding:10px; font-size:13px;">关闭</button>
+        </div>
+      `;
+
+      this.backdrop.appendChild(card);
+      this.container.appendChild(this.backdrop);
+
+      this.backdrop.addEventListener('click', (e) => {
+        if (e.target === this.backdrop) this.minimize();
+      });
+      card.querySelector('#yj-wifi-close')?.addEventListener('click', () => this.minimize());
+      card.querySelector('#yj-wifi-minimize')?.addEventListener('click', () => this.minimize());
+      card.querySelector('#yj-lan-pull-now')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget as HTMLButtonElement;
+        btn.disabled = true;
+        btn.textContent = '⏳ 正在从手机同步...';
+        const ok = await pullStateFromPhone();
+        if (ok) {
+          await this.onSyncPulled?.();
+          const tsEl = card.querySelector('#yj-lan-last-ts');
+          if (tsEl) tsEl.textContent = new Date().toLocaleTimeString();
+          btn.textContent = '✅ 同步完成';
+        } else {
+          btn.textContent = '⚠️ 同步失败，请检查手机端服务';
+        }
+        setTimeout(() => {
+          btn.disabled = false;
+          btn.textContent = '🔄 立即从手机同步';
+        }, 1200);
+      });
+      return;
+    }
+
     let info: WifiServerInfo;
     let isPreviewMode = false;
     let errorMsg = '';
 
     if (isNativeAndroid()) {
       try {
+        await syncPhoneSnapshotToNative();
         info = await startWifiServer();
+        this.onServerStateChanged?.(Boolean(info.running));
       } catch (e) {
-        errorMsg = (e as Error).message || '无法启动局域网传书服务';
+        errorMsg = (e as Error).message || '无法启动局域网电脑端服务';
         info = { running: false, url: '', ip: '', port: 8899, uploadedCount: 0 };
+        this.onServerStateChanged?.(false);
       }
     } else {
       isPreviewMode = true;
       info = {
         running: true,
-        url: `${window.location.origin}/wifi-portal-preview.html`,
+        url: `${window.location.origin}`,
         ip: window.location.hostname || '127.0.0.1',
         port: Number(window.location.port) || 4173,
         uploadedCount: 0,
@@ -63,10 +129,11 @@ export class WifiTransferModal {
 
     const qrTarget = info.url || 'http://192.168.1.100:8899';
     const qrSvg = await QRCode.toString(qrTarget, { type: 'svg', margin: 1, width: 180 });
+    const uploadUrl = info.url ? `${info.url.replace(/\/$/, '')}/upload` : '';
 
     card.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center;">
-        <div style="font-size: 18px; font-weight: 700;">📡 局域网 WiFi 传书</div>
+        <div style="font-size: 18px; font-weight: 700;">💻 电脑端阅读 &amp; WiFi 传书</div>
         <button id="yj-wifi-close" style="background:none; border:none; font-size:20px; cursor:pointer; color:var(--yj-text-secondary);">✕</button>
       </div>
       ${
@@ -75,11 +142,12 @@ export class WifiTransferModal {
           : `
           <div style="font-size:13px; color:var(--yj-text-secondary); line-height:1.6;">
             1. 确保电脑与手机连接同一 Wi-Fi<br/>
-            2. 在电脑浏览器打开下方地址，直接拖入 EPUB / PDF / 漫画 / TXT 等任意多本书籍
+            2. 电脑浏览器打开下方地址即可<b>直接大屏看手机全部藏书</b>（进度、划线、本章说实时回传手机）<br/>
+            3. 如需批量拖拽传书，可在电脑端点「⊕ 导入」或访问 <code style="font-size:12px;">${uploadUrl || '/upload'}</code>
           </div>
           ${
             isPreviewMode
-              ? `<div style="background:var(--yj-badge-bg); color:var(--yj-badge-text); padding:8px 12px; border-radius:8px; font-size:12px;">当前为浏览器演示环境（Android APK 内将开启真实手机局域网端口）。<a href="/wifi-portal-preview.html" target="_blank" style="color:inherit;font-weight:700;text-decoration:underline;margin-left:4px;">点此预览电脑端上传页 ↗</a></div>`
+              ? `<div style="background:var(--yj-badge-bg); color:var(--yj-badge-text); padding:8px 12px; border-radius:8px; font-size:12px;">当前为浏览器演示环境（Android APK 内将开启真实手机局域网主机端口）。<a href="/wifi-portal-preview.html" target="_blank" style="color:inherit;font-weight:700;text-decoration:underline;margin-left:4px;">预览拖拽上传页 ↗</a></div>`
               : ''
           }
           <div style="display:flex; justify-content:center; background:#fff; padding:12px; border-radius:12px; border:1px solid var(--yj-border);">
@@ -92,19 +160,26 @@ export class WifiTransferModal {
         `
       }
       <div style="border-top: 1px solid var(--yj-border); padding-top: 12px; display:flex; flex-direction:column; gap:8px;">
-        <div style="font-size: 13px; font-weight: 600;">本次已接收 (<span id="yj-wifi-count">0</span> 本)</div>
-        <div id="yj-wifi-list" style="max-height: 150px; overflow-y:auto; display:flex; flex-direction:column; gap:6px;">
-          <div style="font-size: 12px; color: var(--yj-text-secondary); text-align:center; padding:10px;">等待电脑端拖拽上传...（保持此页面开启）</div>
+        <div style="font-size: 13px; font-weight: 600;">本次已接收上传 (<span id="yj-wifi-count">0</span> 本)</div>
+        <div id="yj-wifi-list" style="max-height: 120px; overflow-y:auto; display:flex; flex-direction:column; gap:6px;">
+          <div style="font-size: 12px; color: var(--yj-text-secondary); text-align:center; padding:8px;">服务运行中 · 可点击下方「后台运行」继续在手机看书或锁屏备用</div>
         </div>
       </div>
-      <button id="yj-wifi-done" class="yj-pill-btn-primary" style="width:100%; padding:11px; font-size:14px;">停止传书并返回书架</button>
+      <div style="display:flex; flex-direction:column; gap:8px;">
+        <button id="yj-wifi-minimize" class="yj-pill-btn-primary" style="width:100%; padding:11px; font-size:14px;">后台运行（保持电脑端连接）</button>
+        <button id="yj-wifi-stop" class="yj-small-btn" style="width:100%; padding:10px; font-size:13px; color:#dc2626; border-color:#fecaca;">停止电脑端服务</button>
+      </div>
     `;
 
     this.backdrop.appendChild(card);
     this.container.appendChild(this.backdrop);
 
-    card.querySelector('#yj-wifi-close')?.addEventListener('click', () => void this.hide());
-    card.querySelector('#yj-wifi-done')?.addEventListener('click', () => void this.hide());
+    this.backdrop.addEventListener('click', (e) => {
+      if (e.target === this.backdrop) this.minimize();
+    });
+    card.querySelector('#yj-wifi-close')?.addEventListener('click', () => this.minimize());
+    card.querySelector('#yj-wifi-minimize')?.addEventListener('click', () => this.minimize());
+    card.querySelector('#yj-wifi-stop')?.addEventListener('click', () => void this.hide());
     card.querySelector('#yj-wifi-copy')?.addEventListener('click', async (e) => {
       try {
         await navigator.clipboard.writeText(info.url);
@@ -139,7 +214,7 @@ export class WifiTransferModal {
       if (item.record) {
         const rec = item.record;
         row.querySelector('button')?.addEventListener('click', async () => {
-          await this.hide();
+          this.minimize();
           this.onOpenBook?.(rec);
         });
       }
@@ -147,6 +222,20 @@ export class WifiTransferModal {
     }
   }
 
+  /** Closes the modal UI while keeping the LAN host server running in the background. */
+  public minimize(): void {
+    if (this.unlistenUpload) {
+      this.unlistenUpload();
+      this.unlistenUpload = null;
+    }
+    if (this.backdrop) {
+      this.backdrop.remove();
+      this.backdrop = null;
+    }
+    this.onClose?.();
+  }
+
+  /** Stops the LAN host server and closes the modal UI. */
   public async hide(): Promise<void> {
     if (this.unlistenUpload) {
       this.unlistenUpload();
@@ -154,6 +243,7 @@ export class WifiTransferModal {
     }
     if (isNativeAndroid()) {
       await stopWifiServer().catch(() => {});
+      this.onServerStateChanged?.(false);
     }
     if (this.backdrop) {
       this.backdrop.remove();

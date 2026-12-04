@@ -7,16 +7,30 @@ import {
   deleteBook,
   getBook,
   getReaderSettings,
+  onDbMutated,
   restoreBookToShelf,
 } from './services/db';
 import { ingestBookFile, detectFormat } from './services/bookIngest';
 import { seedSampleBooksIfNeeded } from './services/sampleBooks';
 import {
+  consumeIncomingPcSyncOnPhone,
+  detectLanClientMode,
+  getLanLastSyncedAt,
+  isLanClientActive,
+  onLanSyncStatusChange,
+  pullStateFromPhone,
+  pushStateToPhone,
+  syncPhoneSnapshotToNative,
+  uploadFileToPhone,
+} from './services/lanSync';
+import {
   acknowledgeUpload,
   deleteNativeBookFile,
+  getWifiServerStatus,
   isNativeAndroid,
   listPendingUploads,
   loadBookFile,
+  onLanSyncPushed,
   pickLocalBookFiles,
 } from './services/nativeBridge';
 import { BookshelfView } from './ui/BookshelfView';
@@ -44,6 +58,10 @@ class YueJianApp {
   private activeWifiModal: WifiTransferModal | null = null;
   private activeSearchModal: GlobalSearchModal | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
+  private lanServerRunning = false;
+  private phoneSyncPushTimer: ReturnType<typeof setTimeout> | null = null;
+  private pcSyncPushTimer: ReturnType<typeof setTimeout> | null = null;
+  private lanBarEl: HTMLElement | null = null;
 
   constructor() {
     this.mainEl = document.getElementById('app-main')!;
@@ -61,9 +79,164 @@ class YueJianApp {
     await backfillBooksV2Metadata();
     await this.syncAppTheme();
     await this.recoverPendingWifiUploads();
+
+    if (isNativeAndroid()) {
+      await consumeIncomingPcSyncOnPhone();
+      const status = await getWifiServerStatus().catch(() => ({
+        running: false,
+        url: '',
+        ip: '',
+        port: 0,
+        uploadedCount: 0,
+      }));
+      this.setLanServerRunning(Boolean(status.running));
+      if (status.running) {
+        await syncPhoneSnapshotToNative();
+      }
+      this.bindPhoneLanHostSync();
+    } else {
+      const isLan = await detectLanClientMode();
+      if (isLan) {
+        await pullStateFromPhone();
+        this.mountLanClientBar();
+        this.bindPcLanClientSync();
+      }
+    }
+
     this.bindBottomNav();
     this.bindAndroidBackButton();
     await this.switchTab('shelf');
+  }
+
+  private setLanServerRunning(running: boolean): void {
+    this.lanServerRunning = running;
+    const btn = this.navEl.querySelector<HTMLElement>('[data-nav="wifi"]');
+    if (!btn) return;
+    btn.classList.toggle('server-live', running);
+    let dot = btn.querySelector<HTMLElement>('.yj-nav-live-dot');
+    if (running && !dot) {
+      dot = document.createElement('span');
+      dot.className = 'yj-nav-live-dot';
+      btn.appendChild(dot);
+    } else if (!running && dot) {
+      dot.remove();
+    }
+  }
+
+  private async refreshCurrentTabView(): Promise<void> {
+    if (this.activeReader) return;
+    if (this.activeTab === 'shelf') {
+      await this.bookshelfView?.refreshData();
+      this.bookshelfView?.render();
+    } else if (this.activeTab === 'notes') {
+      await this.notesHubView?.refreshData();
+      this.notesHubView?.render();
+    } else if (this.activeTab === 'stats') {
+      await this.profileView?.refreshAndRender();
+    }
+  }
+
+  private bindPhoneLanHostSync(): void {
+    void onLanSyncPushed(() => {
+      void (async () => {
+        const merged = await consumeIncomingPcSyncOnPhone();
+        if (merged) {
+          await this.refreshCurrentTabView();
+        }
+      })();
+    });
+
+    onDbMutated(() => {
+      if (!this.lanServerRunning) return;
+      if (this.phoneSyncPushTimer) clearTimeout(this.phoneSyncPushTimer);
+      this.phoneSyncPushTimer = setTimeout(() => {
+        void syncPhoneSnapshotToNative();
+      }, 700);
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        void (async () => {
+          const merged = await consumeIncomingPcSyncOnPhone();
+          if (merged) {
+            await this.refreshCurrentTabView();
+          }
+        })();
+      }
+    });
+  }
+
+  private mountLanClientBar(): void {
+    if (this.lanBarEl) return;
+    document.body.classList.add('yj-has-lan-bar');
+    const bar = document.createElement('div');
+    bar.id = 'yj-lan-status-bar';
+    bar.className = 'yj-lan-bar';
+    bar.innerHTML = `
+      <div class="yj-lan-bar-left">
+        <span class="yj-lan-dot"></span>
+        <span>已连接手机端 (${window.location.host})</span>
+        <span id="yj-lan-sync-time" style="opacity:0.78;">· 刚刚同步</span>
+      </div>
+      <div class="yj-lan-bar-actions">
+        <button type="button" id="yj-lan-bar-sync" class="yj-small-btn">🔄 同步</button>
+        <a href="/upload" target="_blank" class="yj-small-btn" style="text-decoration:none;">📤 传书</a>
+      </div>
+    `;
+    document.body.prepend(bar);
+    this.lanBarEl = bar;
+
+    const updateTimeText = () => {
+      const ts = getLanLastSyncedAt();
+      const el = bar.querySelector('#yj-lan-sync-time');
+      if (el && ts > 0) {
+        el.textContent = `· ${new Date(ts).toLocaleTimeString()}`;
+      }
+    };
+    onLanSyncStatusChange(updateTimeText);
+    updateTimeText();
+
+    bar.querySelector('#yj-lan-bar-sync')?.addEventListener('click', async () => {
+      const ok = await pullStateFromPhone();
+      if (ok) {
+        await this.refreshCurrentTabView();
+        this.showToast('已从手机端同步最新书架与阅读进度');
+      } else {
+        this.showToast('同步失败，请确认手机端服务保持开启');
+      }
+    });
+  }
+
+  private bindPcLanClientSync(): void {
+    onDbMutated(() => {
+      if (!isLanClientActive()) return;
+      if (this.pcSyncPushTimer) clearTimeout(this.pcSyncPushTimer);
+      this.pcSyncPushTimer = setTimeout(() => {
+        void pushStateToPhone();
+      }, 800);
+    });
+
+    window.addEventListener('pagehide', () => {
+      if (isLanClientActive()) {
+        void pushStateToPhone({ keepalive: true });
+      }
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && isLanClientActive()) {
+        void pushStateToPhone({ keepalive: true });
+      }
+    });
+
+    setInterval(() => {
+      if (document.hidden || this.activeReader || !isLanClientActive()) return;
+      void (async () => {
+        const ok = await pullStateFromPhone();
+        if (ok) {
+          await this.refreshCurrentTabView();
+        }
+      })();
+    }, 20_000);
   }
 
   private async syncAppTheme(): Promise<void> {
@@ -293,20 +466,39 @@ class YueJianApp {
     for (const wf of webFiles) {
       if (!detectFormat(wf.name)) continue;
       try {
-        await ingestBookFile({
-          file: wf,
-          fileSize: wf.size,
-          onRestoredHistory: (restored, count) => {
-            restoredMsg =
-              count > 0
-                ? `已自动恢复《${restored.title}》的 ${count} 条历史笔记与阅读进度`
-                : `已自动恢复《${restored.title}》的历史阅读进度`;
-          },
-        });
+        if (isLanClientActive()) {
+          const uploaded = await uploadFileToPhone(wf);
+          await ingestBookFile({
+            file: wf,
+            nativePath: uploaded.nativePath,
+            fileSize: uploaded.fileSize,
+            onRestoredHistory: (restored, count) => {
+              restoredMsg =
+                count > 0
+                  ? `已传至手机并恢复《${restored.title}》的 ${count} 条历史笔记与进度`
+                  : `已传至手机并恢复《${restored.title}》的历史进度`;
+            },
+          });
+        } else {
+          await ingestBookFile({
+            file: wf,
+            fileSize: wf.size,
+            onRestoredHistory: (restored, count) => {
+              restoredMsg =
+                count > 0
+                  ? `已自动恢复《${restored.title}》的 ${count} 条历史笔记与阅读进度`
+                  : `已自动恢复《${restored.title}》的历史阅读进度`;
+            },
+          });
+        }
         ok++;
       } catch (e) {
         console.warn('Web import failed:', wf.name, e);
       }
+    }
+
+    if (isLanClientActive() && ok > 0) {
+      await pushStateToPhone();
     }
 
     await this.bookshelfView?.refreshData();
@@ -319,6 +511,13 @@ class YueJianApp {
     this.activeWifiModal = new WifiTransferModal(this.modalHostEl, {
       onFileReceived: (ev) => this.ingestNativeUploadEvent(ev),
       onOpenBook: (book) => this.openBook(book),
+      onServerStateChanged: (running) => {
+        this.setLanServerRunning(running);
+        if (running) {
+          void syncPhoneSnapshotToNative();
+        }
+      },
+      onSyncPulled: () => this.refreshCurrentTabView(),
       onClose: () => {
         this.activeWifiModal = null;
         if (this.activeTab === 'shelf') {
@@ -392,7 +591,7 @@ class YueJianApp {
         return;
       }
       if (this.activeWifiModal) {
-        void this.activeWifiModal.hide();
+        this.activeWifiModal.minimize();
         return;
       }
       if (this.activeReader) {
