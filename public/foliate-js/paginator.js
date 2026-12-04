@@ -1226,8 +1226,52 @@ export class Paginator extends HTMLElement {
     prevSection() {
         return this.goTo({ index: this.#adjacentIndex(-1) })
     }
+    prevSectionAtEnd() {
+        const index = this.#adjacentIndex(-1)
+        if (index == null) return
+        return this.goTo({ index, anchor: () => 1 })
+    }
     nextSection() {
         return this.goTo({ index: this.#adjacentIndex(1) })
+    }
+    getScrollEdgeInfo() {
+        if (!this.scrolled || !this.#view) {
+            return {
+                scrolled: false,
+                atTop: false,
+                atBottom: false,
+                hasPrevSection: false,
+                hasNextSection: false,
+                prevIndex: null,
+                nextIndex: null,
+                remainingPx: 0,
+            }
+        }
+        const prevIndex = this.#adjacentIndex(-1) ?? null
+        const nextIndex = this.#adjacentIndex(1) ?? null
+        const el = this.#container
+        const nativeMax = this.#vertical
+            ? Math.max(0, el.scrollWidth - el.clientWidth)
+            : Math.max(0, el.scrollHeight - el.clientHeight)
+        const nativePos = Math.abs(el[this.scrollProp])
+        const nativeRemaining = Math.max(0, nativeMax - nativePos)
+        const viewRemaining = Math.max(0, this.viewSize - this.end)
+        const remainingPx = Math.min(nativeRemaining, viewRemaining)
+        const atTop = nativePos <= 4 || this.start <= 4
+        const atBottom = nativeRemaining <= 4 || viewRemaining <= 4
+        return {
+            scrolled: true,
+            atTop,
+            atBottom,
+            hasPrevSection: prevIndex != null,
+            hasNextSection: nextIndex != null,
+            prevIndex,
+            nextIndex,
+            remainingPx,
+        }
+    }
+    expandView() {
+        this.#view?.expand()
     }
     firstSection() {
         const index = this.sections.findIndex(section => section.linear !== 'no')

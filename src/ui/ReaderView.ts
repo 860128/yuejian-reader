@@ -21,6 +21,12 @@ import { estimateWordCount } from '../services/bookClassifier';
 import { isLanClientActive, pushStateToPhone } from '../services/lanSync';
 import { loadBookFile, setNativeSelectionMenuSuppressed } from '../services/nativeBridge';
 import { FoliateEngine, RelocateInfo, SelectionInfo, TocItem } from '../reader/FoliateEngine';
+import {
+  OverscrollDirection,
+  ScrolledOverscrollGuard,
+  setScrolledNavArmed,
+  syncScrolledChapterNavInDoc,
+} from '../reader/scrolledNav';
 import { BookSearchHit } from '../services/globalSearch';
 import { QidianOverlay } from '../reader/QidianOverlay';
 import { MangaController } from '../reader/MangaController';
@@ -108,6 +114,12 @@ export class ReaderView {
   private focusGuardAbort: AbortController | null = null;
   private desktopInputAbort: AbortController | null = null;
   private lastWheelTurnAt = 0;
+  private scrolledOverscroll = new ScrolledOverscrollGuard();
+  private scrolledNavPending = false;
+  private scrolledArmResetTimer: ReturnType<typeof setTimeout> | null = null;
+  private scrolledToastEl: HTMLDivElement | null = null;
+  private scrolledToastTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastRelocatedSectionIndex: number | null = null;
 
   constructor(
     host: HTMLElement,
@@ -121,7 +133,7 @@ export class ReaderView {
     this.engine = new FoliateEngine({
       onRelocate: (info) => this.handleRelocate(info),
       onSelection: (sel) => this.handleSelection(sel),
-      onDocLoad: (doc) => this.handleDocLoad(doc),
+      onDocLoad: (doc, index) => this.handleDocLoad(doc, index),
       onTapStage: (x, y) => this.handleStageTap(x, y),
     });
     this.qidian = new QidianOverlay(this.engine, {
@@ -346,7 +358,7 @@ export class ReaderView {
     this.shellEl.style.color = isBleed ? '#e4e4e7' : fgMap[this.settings.theme];
   }
 
-  private handleDocLoad(doc: Document): void {
+  private handleDocLoad(doc: Document, index?: number): void {
     if (this.activeCurl && this.activeCurl.sourceDoc !== doc) {
       void this.finalizeActiveCurl(true, 0.35);
     }
@@ -360,10 +372,243 @@ export class ReaderView {
         passive: false,
         signal: docCtrl.signal,
       });
+      this.attachScrolledTouchOverscroll(doc, docCtrl.signal);
     }
     if (this.book.isMangaMode && this.book.mangaBleed) {
       this.manga.applyBleedCss(doc);
     }
+    this.refreshScrolledChapterNav(doc, index);
+  }
+
+  private refreshScrolledChapterNav(doc?: Document, sectionIndex?: number): void {
+    const active = this.engine.getActiveDocument();
+    const targetDoc = doc ?? active?.doc;
+    if (!targetDoc) return;
+
+    const resolvedIndex =
+      typeof sectionIndex === 'number'
+        ? sectionIndex
+        : active?.index ?? this.currentRelocate.index ?? 0;
+
+    const enabled =
+      this.settings.flow === 'scrolled' &&
+      !this.engine.isFixedLayout() &&
+      !this.mangaScroll;
+
+    const edge = this.engine.getScrollEdgeInfo();
+    const total = this.engine.getSectionCount();
+    const prevIndex = edge.scrolled ? edge.prevIndex : resolvedIndex > 0 ? resolvedIndex - 1 : null;
+    const nextIndex = edge.scrolled
+      ? edge.nextIndex
+      : total > 0 && resolvedIndex + 1 < total
+        ? resolvedIndex + 1
+        : null;
+
+    syncScrolledChapterNavInDoc(targetDoc, {
+      enabled,
+      hasPrevSection: prevIndex != null,
+      hasNextSection: nextIndex != null,
+      prevTitle: prevIndex != null ? this.engine.getSectionLabel(prevIndex) : '',
+      nextTitle: nextIndex != null ? this.engine.getSectionLabel(nextIndex) : '',
+      isFinished: Boolean(this.book.isFinished),
+      onPrevSection: () => void this.navigateScrolledSection('prev'),
+      onNextSection: () => void this.navigateScrolledSection('next'),
+      onFinishBook: () => void this.toggleFinishedState(true),
+    });
+
+    this.engine.expandView();
+    requestAnimationFrame(() => this.engine.expandView());
+  }
+
+  private clearScrolledNavArmed(): void {
+    if (this.scrolledArmResetTimer) {
+      clearTimeout(this.scrolledArmResetTimer);
+      this.scrolledArmResetTimer = null;
+    }
+    const activeDoc = this.engine.getActiveDocument()?.doc;
+    setScrolledNavArmed(activeDoc, null);
+  }
+
+  private armScrolledNavVisual(
+    doc: Document | null | undefined,
+    dir: OverscrollDirection,
+    customText?: string,
+    autoClearMs = 1500
+  ): void {
+    setScrolledNavArmed(doc, dir, customText);
+    if (this.scrolledArmResetTimer) {
+      clearTimeout(this.scrolledArmResetTimer);
+      this.scrolledArmResetTimer = null;
+    }
+    if (autoClearMs > 0) {
+      this.scrolledArmResetTimer = setTimeout(() => {
+        this.scrolledArmResetTimer = null;
+        setScrolledNavArmed(doc, null);
+      }, autoClearMs);
+    }
+  }
+
+  private showScrolledToast(message: string): void {
+    if (!this.stageEl) return;
+    if (this.scrolledToastTimer) {
+      clearTimeout(this.scrolledToastTimer);
+      this.scrolledToastTimer = null;
+    }
+    this.scrolledToastEl?.remove();
+    const toast = document.createElement('div');
+    toast.style.cssText =
+      'position:absolute; bottom:calc(36px + env(safe-area-inset-bottom)); left:50%; transform:translateX(-50%); z-index:44; background:rgba(24,24,27,0.88); color:#fff; padding:6px 14px; border-radius:999px; font-size:12px; pointer-events:none; box-shadow:0 4px 14px rgba(0,0,0,0.22); white-space:nowrap; max-width:86%; overflow:hidden; text-overflow:ellipsis;';
+    toast.textContent = message;
+    this.stageEl.appendChild(toast);
+    this.scrolledToastEl = toast;
+    this.scrolledToastTimer = setTimeout(() => {
+      this.scrolledToastTimer = null;
+      toast.remove();
+      if (this.scrolledToastEl === toast) {
+        this.scrolledToastEl = null;
+      }
+    }, 1500);
+  }
+
+  private async navigateScrolledSection(dir: OverscrollDirection): Promise<void> {
+    if (this.scrolledNavPending) return;
+    this.scrolledNavPending = true;
+    this.scrolledOverscroll.markSectionChanged();
+    this.clearScrolledNavArmed();
+    this.readingTracker.notifyActivity();
+
+    try {
+      const edge = this.engine.getScrollEdgeInfo();
+      const targetIndex = dir === 'next' ? edge.nextIndex : edge.prevIndex;
+      const moved =
+        dir === 'next' ? await this.engine.nextSection() : await this.engine.prevSectionAtEnd();
+      if (moved) {
+        const label =
+          typeof targetIndex === 'number' ? this.engine.getSectionLabel(targetIndex) : '';
+        this.showScrolledToast(
+          dir === 'next'
+            ? label
+              ? `已进入下一章 · ${label}`
+              : '已进入下一章'
+            : label
+              ? `已返回上一章 · ${label}`
+              : '已返回上一章'
+        );
+      }
+    } finally {
+      this.scrolledNavPending = false;
+    }
+  }
+
+  private attachScrolledTouchOverscroll(doc: Document, signal: AbortSignal): void {
+    let candidate: OverscrollDirection | null = null;
+    let startY = 0;
+    let startX = 0;
+    let maxPull = 0;
+    let cancelled = false;
+
+    const resetTouch = () => {
+      candidate = null;
+      maxPull = 0;
+      cancelled = false;
+      this.clearScrolledNavArmed();
+    };
+
+    doc.addEventListener(
+      'touchstart',
+      (rawEvent: Event) => {
+        const e = rawEvent as TouchEvent;
+        if (
+          e.touches.length !== 1 ||
+          this.settings.flow !== 'scrolled' ||
+          this.mangaScroll ||
+          this.engine.isFixedLayout() ||
+          this.manga.isZoomed()
+        ) {
+          candidate = null;
+          return;
+        }
+        const edge = this.engine.getScrollEdgeInfo();
+        if (!edge.scrolled) {
+          candidate = null;
+          return;
+        }
+        if (edge.atBottom && edge.hasNextSection) {
+          candidate = 'next';
+        } else if (edge.atTop && edge.hasPrevSection) {
+          candidate = 'prev';
+        } else {
+          candidate = null;
+          return;
+        }
+        startX = e.touches[0].clientX;
+        startY = e.touches[0].clientY;
+        maxPull = 0;
+        cancelled = false;
+      },
+      { passive: true, signal }
+    );
+
+    doc.addEventListener(
+      'touchmove',
+      (rawEvent: Event) => {
+        if (!candidate || cancelled) return;
+        const e = rawEvent as TouchEvent;
+        if (e.touches.length !== 1) {
+          resetTouch();
+          return;
+        }
+        const dx = Math.abs(e.touches[0].clientX - startX);
+        const pull =
+          candidate === 'next' ? startY - e.touches[0].clientY : e.touches[0].clientY - startY;
+        if (dx > 40 && dx > Math.abs(pull)) {
+          cancelled = true;
+          this.clearScrolledNavArmed();
+          return;
+        }
+        if (pull > maxPull) maxPull = pull;
+        if (pull >= 36) {
+          const ready = pull >= 72;
+          const hintText =
+            candidate === 'next'
+              ? ready
+                ? '松开立即进入下一章 ↑'
+                : '继续上拉进入下一章 ↑'
+              : ready
+                ? '松开返回上一章 ↓'
+                : '继续下拉返回上一章 ↓';
+          this.armScrolledNavVisual(doc, candidate, hintText, 0);
+        } else {
+          this.clearScrolledNavArmed();
+        }
+      },
+      { passive: true, signal }
+    );
+
+    doc.addEventListener(
+      'touchend',
+      () => {
+        if (!candidate || cancelled) {
+          resetTouch();
+          return;
+        }
+        const dir = candidate;
+        const pulledEnough = maxPull >= 72;
+        resetTouch();
+        if (!pulledEnough) return;
+        const edge = this.engine.getScrollEdgeInfo();
+        const stillAtEdge =
+          edge.scrolled &&
+          ((dir === 'next' && edge.atBottom && edge.hasNextSection) ||
+            (dir === 'prev' && edge.atTop && edge.hasPrevSection));
+        if (stillAtEdge) {
+          void this.navigateScrolledSection(dir);
+        }
+      },
+      { passive: true, signal }
+    );
+
+    doc.addEventListener('touchcancel', resetTouch, { passive: true, signal });
   }
 
   private bindDesktopNavigation(): void {
@@ -410,12 +655,56 @@ export class ReaderView {
 
   private handleReaderWheel(e: WheelEvent): void {
     if (
-      this.settings.flow !== 'paginated' ||
       this.mangaScroll ||
       this.sheetBackdropEl ||
       this.spreadModal ||
       e.ctrlKey ||
-      e.metaKey ||
+      e.metaKey
+    ) {
+      return;
+    }
+
+    if (this.settings.flow === 'scrolled' && !this.engine.isFixedLayout()) {
+      const edge = this.engine.getScrollEdgeInfo();
+      if (!edge.scrolled) return;
+
+      const now = Date.now();
+      const activeDoc = this.engine.getActiveDocument()?.doc;
+
+      if (e.deltaY > 0 && edge.atBottom && edge.hasNextSection) {
+        const action = this.scrolledOverscroll.onWheelAtEdge('next', Math.abs(e.deltaY), now);
+        if (action === 'arm') {
+          this.armScrolledNavVisual(activeDoc, 'next');
+        } else if (action === 'trigger') {
+          e.preventDefault();
+          this.clearScrolledNavArmed();
+          void this.navigateScrolledSection('next');
+        }
+        return;
+      }
+
+      if (e.deltaY < 0 && edge.atTop && edge.hasPrevSection) {
+        const action = this.scrolledOverscroll.onWheelAtEdge('prev', Math.abs(e.deltaY), now);
+        if (action === 'arm') {
+          this.armScrolledNavVisual(activeDoc, 'prev');
+        } else if (action === 'trigger') {
+          e.preventDefault();
+          this.clearScrolledNavArmed();
+          void this.navigateScrolledSection('prev');
+        }
+        return;
+      }
+
+      if (Math.abs(e.deltaY) >= 4) {
+        this.scrolledOverscroll.noteNormalScroll(now);
+        this.clearScrolledNavArmed();
+        this.readingTracker.notifyActivity();
+      }
+      return;
+    }
+
+    if (
+      this.settings.flow !== 'paginated' ||
       Math.abs(e.deltaY) < 20
     ) {
       return;
@@ -435,6 +724,11 @@ export class ReaderView {
   }
 
   private handleRelocate(info: RelocateInfo): void {
+    if (this.lastRelocatedSectionIndex !== null && this.lastRelocatedSectionIndex !== info.index) {
+      this.scrolledOverscroll.markSectionChanged();
+      this.clearScrolledNavArmed();
+    }
+    this.lastRelocatedSectionIndex = info.index;
     this.currentRelocate = info;
     this.readingTracker.notifyActivity();
     const pct = Math.round((info.fraction || 0) * 100);
@@ -499,6 +793,7 @@ export class ReaderView {
     }
     this.finishBannerEl?.remove();
     this.finishBannerEl = null;
+    this.refreshScrolledChapterNav();
   }
 
   private showFinishPromptBanner(): void {
@@ -2025,6 +2320,7 @@ export class ReaderView {
     this.engine.applySettings(this.settings, this.book.mangaBleed);
     this.qidian.setTheme(this.settings.theme);
     this.qidian.scheduleRenderBadges();
+    this.refreshScrolledChapterNav();
     await saveReaderSettings(this.settings);
   }
 
@@ -2081,6 +2377,10 @@ export class ReaderView {
     this.desktopInputAbort = null;
     void setNativeSelectionMenuSuppressed(false);
     if (this.saveProgressTimer) clearTimeout(this.saveProgressTimer);
+    if (this.scrolledArmResetTimer) clearTimeout(this.scrolledArmResetTimer);
+    if (this.scrolledToastTimer) clearTimeout(this.scrolledToastTimer);
+    this.scrolledToastEl?.remove();
+    this.scrolledToastEl = null;
     const trackerStop = this.readingTracker.stop();
     if (isLanClientActive()) {
       void pushStateToPhone({ keepalive: true });

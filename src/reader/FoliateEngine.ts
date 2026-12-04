@@ -57,6 +57,17 @@ export interface OverlayerStatic {
   outline(rects: DOMRectList | DOMRect[], options?: Record<string, unknown>): SVGElement;
 }
 
+export interface ScrollEdgeInfo {
+  scrolled: boolean;
+  atTop: boolean;
+  atBottom: boolean;
+  hasPrevSection: boolean;
+  hasNextSection: boolean;
+  prevIndex: number | null;
+  nextIndex: number | null;
+  remainingPx: number;
+}
+
 export interface RendererContent {
   index?: number;
   doc: Document;
@@ -74,6 +85,11 @@ export interface FoliateRendererElement extends HTMLElement {
   goTo(target: unknown): Promise<void>;
   prev(distance?: number): Promise<void>;
   next(distance?: number): Promise<void>;
+  prevSection?(): Promise<void>;
+  prevSectionAtEnd?(): Promise<void>;
+  nextSection?(): Promise<void>;
+  getScrollEdgeInfo?(): ScrollEdgeInfo;
+  expandView?(): void;
   destroy(): void;
 }
 
@@ -202,6 +218,12 @@ function ensureHostFilterStyle(): void {
 function buildReflowableCss(settings: ReaderSettings): string {
   const palette = THEME_PALETTES[settings.theme] ?? THEME_PALETTES.light;
   const fontFamily = FONT_FAMILIES[settings.fontFamily] ?? FONT_FAMILIES.system;
+  const isDark = settings.theme === 'dark';
+  const navBorder = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.12)';
+  const navMuted = isDark ? '#a1a1aa' : '#64748b';
+  const navCardBg = isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(15, 23, 42, 0.035)';
+  const navCardBgHover = isDark ? 'rgba(96, 165, 250, 0.16)' : 'rgba(37, 99, 235, 0.10)';
+  const navArmedBg = isDark ? 'rgba(96, 165, 250, 0.20)' : 'rgba(37, 99, 235, 0.12)';
 
   return `
     html {
@@ -232,6 +254,111 @@ function buildReflowableCss(settings: ReaderSettings): string {
     }
     img, svg, video {
       max-width: 100% !important;
+    }
+    .yj-scrolled-chapter-nav {
+      display: flex !important;
+      flex-direction: column !important;
+      align-items: center !important;
+      justify-content: center !important;
+      gap: 10px !important;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif !important;
+      user-select: none !important;
+      -webkit-user-select: none !important;
+      box-sizing: border-box !important;
+    }
+    .yj-scrolled-chapter-top {
+      margin: 4px 0 22px !important;
+      padding: 6px 0 14px !important;
+      border-bottom: 1px dashed ${navBorder} !important;
+    }
+    .yj-scrolled-chapter-footer {
+      margin: 40px 0 56px !important;
+      padding: 24px 16px 26px !important;
+      border-radius: 16px !important;
+      border: 1px solid ${navBorder} !important;
+      background: ${navCardBg} !important;
+      transition: border-color 180ms ease, background-color 180ms ease !important;
+    }
+    .yj-scrolled-chapter-nav.is-armed {
+      border-color: ${palette.link} !important;
+      background: ${navArmedBg} !important;
+    }
+    .yj-scrolled-divider {
+      display: flex !important;
+      align-items: center !important;
+      gap: 12px !important;
+      width: 100% !important;
+      max-width: 320px !important;
+      font-size: 12px !important;
+      line-height: 1.4 !important;
+      color: ${navMuted} !important;
+    }
+    .yj-scrolled-divider::before,
+    .yj-scrolled-divider::after {
+      content: "" !important;
+      flex: 1 !important;
+      height: 1px !important;
+      background: ${navBorder} !important;
+    }
+    .yj-scrolled-prev-btn,
+    .yj-scrolled-next-btn {
+      appearance: none !important;
+      -webkit-appearance: none !important;
+      font-family: inherit !important;
+      cursor: pointer !important;
+      border-radius: 999px !important;
+      transition: transform 120ms ease, background-color 160ms ease, border-color 160ms ease !important;
+    }
+    .yj-scrolled-prev-btn {
+      padding: 6px 14px !important;
+      font-size: 13px !important;
+      line-height: 1.4 !important;
+      font-weight: 500 !important;
+      color: ${navMuted} !important;
+      background: ${navCardBg} !important;
+      border: 1px solid ${navBorder} !important;
+      max-width: 100% !important;
+      overflow: hidden !important;
+      text-overflow: ellipsis !important;
+      white-space: nowrap !important;
+    }
+    .yj-scrolled-prev-btn:hover {
+      color: ${palette.link} !important;
+      border-color: ${palette.link} !important;
+      background: ${navCardBgHover} !important;
+    }
+    .yj-scrolled-next-btn {
+      padding: 11px 22px !important;
+      font-size: 15px !important;
+      line-height: 1.4 !important;
+      font-weight: 600 !important;
+      color: ${palette.link} !important;
+      background: ${navCardBgHover} !important;
+      border: 1px solid ${palette.link} !important;
+      max-width: 100% !important;
+      overflow: hidden !important;
+      text-overflow: ellipsis !important;
+      white-space: nowrap !important;
+    }
+    .yj-scrolled-next-btn:hover {
+      transform: translateY(-1px) !important;
+      background: ${navArmedBg} !important;
+    }
+    .yj-scrolled-next-btn.is-finish {
+      color: ${palette.color} !important;
+      border-color: ${navBorder} !important;
+      background: ${navCardBg} !important;
+    }
+    .yj-scrolled-hint {
+      font-size: 12px !important;
+      line-height: 1.4 !important;
+      color: ${navMuted} !important;
+      min-height: 16px !important;
+      text-align: center !important;
+    }
+    .yj-scrolled-chapter-nav.is-armed .yj-scrolled-hint {
+      color: ${palette.link} !important;
+      font-weight: 600 !important;
     }
   `;
 }
@@ -460,7 +587,7 @@ export class FoliateEngine {
                 ? (rawTarget as Element)
                 : rawTarget.parentElement
               : null;
-          if (target?.closest('a[href]')) return;
+          if (target?.closest('a[href], .yj-scrolled-chapter-nav')) return;
 
           if (!target?.closest('.yj-qidian-badge')) {
             const overlayer = this.#getOverlayerForIndex(index);
@@ -715,6 +842,73 @@ export class FoliateEngine {
 
   async next(): Promise<void> {
     await this.#view?.next();
+  }
+
+  getScrollEdgeInfo(): ScrollEdgeInfo {
+    const renderer = this.#view?.renderer;
+    if (!renderer || this.isFixedLayout() || typeof renderer.getScrollEdgeInfo !== 'function') {
+      return {
+        scrolled: false,
+        atTop: false,
+        atBottom: false,
+        hasPrevSection: false,
+        hasNextSection: false,
+        prevIndex: null,
+        nextIndex: null,
+        remainingPx: 0,
+      };
+    }
+    return renderer.getScrollEdgeInfo();
+  }
+
+  async nextSection(): Promise<boolean> {
+    const renderer = this.#view?.renderer;
+    if (renderer && typeof renderer.nextSection === 'function') {
+      await renderer.nextSection();
+      return true;
+    }
+    const total = this.getSectionCount();
+    const cur = this.#lastRelocateInfo?.index ?? 0;
+    if (cur + 1 < total) {
+      return this.goTo({ index: cur + 1, anchor: 0 });
+    }
+    return false;
+  }
+
+  async prevSectionAtEnd(): Promise<boolean> {
+    const renderer = this.#view?.renderer;
+    if (renderer && typeof renderer.prevSectionAtEnd === 'function') {
+      await renderer.prevSectionAtEnd();
+      return true;
+    }
+    const cur = this.#lastRelocateInfo?.index ?? 0;
+    if (cur > 0) {
+      return this.goTo({ index: cur - 1, anchor: 1 });
+    }
+    return false;
+  }
+
+  expandView(): void {
+    this.#view?.renderer?.expandView?.();
+  }
+
+  getSectionLabel(sectionIndex: number): string {
+    const toc = this.getToc();
+    const stack: TocItem[] = [...toc];
+    while (stack.length > 0) {
+      const item = stack.shift()!;
+      const resolved = this.resolveTocTarget(item);
+      if (resolved && typeof resolved === 'object' && resolved.index === sectionIndex) {
+        const clean = item.label.replace(/\s+/g, ' ').trim();
+        if (clean) {
+          return clean.length > 24 ? `${clean.slice(0, 23)}…` : clean;
+        }
+      }
+      if (item.subitems?.length) {
+        stack.unshift(...item.subitems);
+      }
+    }
+    return `第 ${sectionIndex + 1} 章`;
   }
 
   canTurn(dir: 'next' | 'prev'): boolean {
