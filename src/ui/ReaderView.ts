@@ -98,6 +98,7 @@ export class ReaderView {
   private spreadFabEl: HTMLButtonElement | null = null;
   private zoomBarEl: HTMLDivElement | null = null;
   private zoomBarHideTimer: ReturnType<typeof setTimeout> | null = null;
+  private zoomBarRemoveTimer: ReturnType<typeof setTimeout> | null = null;
   private zoomBarHovered = false;
   private spreadModal: MangaSpreadModal | null = null;
   private sheetBackdropEl: HTMLDivElement | null = null;
@@ -1729,14 +1730,29 @@ export class ReaderView {
 
     if (!activeZoomBar) {
       this.zoomBarHovered = false;
-      this.zoomBarEl?.remove();
-      this.zoomBarEl = null;
+      if (this.zoomBarEl && !this.zoomBarEl.classList.contains('yj-zoom-bar-fading')) {
+        const barToFade = this.zoomBarEl;
+        barToFade.classList.add('yj-zoom-bar-fading');
+        if (this.zoomBarRemoveTimer) clearTimeout(this.zoomBarRemoveTimer);
+        this.zoomBarRemoveTimer = setTimeout(() => {
+          this.zoomBarRemoveTimer = null;
+          barToFade.remove();
+          if (this.zoomBarEl === barToFade) {
+            this.zoomBarEl = null;
+          }
+        }, 580);
+      }
       return;
+    }
+
+    if (this.zoomBarRemoveTimer) {
+      clearTimeout(this.zoomBarRemoveTimer);
+      this.zoomBarRemoveTimer = null;
     }
 
     if (!this.zoomBarEl) {
       const bar = document.createElement('div');
-      bar.className = 'yj-zoom-bar';
+      bar.className = 'yj-zoom-bar yj-zoom-bar-fading';
       bar.addEventListener('pointerdown', (e) => e.stopPropagation());
       bar.addEventListener('pointerup', (e) => e.stopPropagation());
       bar.addEventListener('click', (e) => e.stopPropagation());
@@ -1746,6 +1762,11 @@ export class ReaderView {
           clearTimeout(this.zoomBarHideTimer);
           this.zoomBarHideTimer = null;
         }
+        if (this.zoomBarRemoveTimer) {
+          clearTimeout(this.zoomBarRemoveTimer);
+          this.zoomBarRemoveTimer = null;
+        }
+        this.zoomBarEl?.classList.remove('yj-zoom-bar-fading');
       });
       bar.addEventListener('mouseleave', () => {
         this.zoomBarHovered = false;
@@ -1777,6 +1798,13 @@ export class ReaderView {
       });
       this.stageEl.appendChild(bar);
       this.zoomBarEl = bar;
+      requestAnimationFrame(() => {
+        if (this.zoomBarEl === bar && !this.zoomBarRemoveTimer) {
+          bar.classList.remove('yj-zoom-bar-fading');
+        }
+      });
+    } else {
+      this.zoomBarEl.classList.remove('yj-zoom-bar-fading');
     }
 
     const pct = Math.round(scale * 100);
@@ -2578,6 +2606,7 @@ export class ReaderView {
     if (this.scrolledArmResetTimer) clearTimeout(this.scrolledArmResetTimer);
     if (this.scrolledToastTimer) clearTimeout(this.scrolledToastTimer);
     if (this.zoomBarHideTimer) clearTimeout(this.zoomBarHideTimer);
+    if (this.zoomBarRemoveTimer) clearTimeout(this.zoomBarRemoveTimer);
     this.zoomBarEl?.remove();
     this.zoomBarEl = null;
     this.scrolledToastEl?.remove();

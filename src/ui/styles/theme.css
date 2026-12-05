@@ -933,7 +933,15 @@ body {
   font-size: 12px;
   font-weight: 600;
   user-select: none;
-  transition: opacity 0.2s ease, transform 0.2s ease;
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 0.55s ease, transform 0.55s ease, bottom 0.2s ease;
+}
+
+.yj-zoom-bar.yj-zoom-bar-fading {
+  opacity: 0;
+  transform: translateY(6px);
+  pointer-events: none;
 }
 
 .yj-zoom-bar-btn {
