@@ -1617,6 +1617,7 @@ export class ReaderView {
     }
     this.pageCommentFabEl?.classList.toggle('yj-fab-hidden', !visible);
     this.spreadFabEl?.classList.toggle('yj-fab-hidden', !visible);
+    this.positionZoomBar();
     this.updateZoomFab(this.getCurrentMediaZoom());
   }
 
@@ -1804,6 +1805,7 @@ export class ReaderView {
       this.spreadFabEl?.remove();
       this.spreadFabEl = null;
     }
+    this.positionZoomBar();
   }
 
   private async openSpreadModal(defaultPair: 'prev' | 'next'): Promise<void> {
@@ -1953,9 +1955,19 @@ export class ReaderView {
     if (resetEl) {
       resetEl.style.display = Math.abs(scale - 1) > 0.02 ? '' : 'none';
     }
-    this.zoomBarEl.style.bottom = this.hudVisible
-      ? 'calc(132px + env(safe-area-inset-bottom))'
-      : 'calc(30px + env(safe-area-inset-bottom))';
+    this.positionZoomBar();
+  }
+
+  private positionZoomBar(): void {
+    if (!this.zoomBarEl) return;
+    if (!this.hudVisible) {
+      this.zoomBarEl.style.bottom = 'calc(30px + env(safe-area-inset-bottom))';
+      return;
+    }
+    const hasSpreadFab = Boolean(this.spreadFabEl);
+    this.zoomBarEl.style.bottom = hasSpreadFab
+      ? 'calc(202px + env(safe-area-inset-bottom))'
+      : 'calc(156px + env(safe-area-inset-bottom))';
   }
 
   private openCommentDrawer(ann: AnnotationItem, isUnsavedDraft = false): void {
