@@ -15,6 +15,9 @@ export interface RelocateInfo {
   index: number;
   chapterTitle: string;
   pageLabel?: string;
+  sectionTotal?: number;
+  locationCurrent?: number;
+  locationTotal?: number;
 }
 
 export interface SelectionInfo {
@@ -455,12 +458,29 @@ export class FoliateEngine {
         detail.pageItem?.label ??
         (this.isFixedLayout() && total > 0 ? `${index + 1} / ${total}` : undefined);
 
+      const rawLocTotal = detail.location?.total;
+      const rawLocCurrent = detail.location?.current;
+      const locationTotal =
+        typeof rawLocTotal === 'number' && Number.isFinite(rawLocTotal) && rawLocTotal > 0
+          ? Math.floor(rawLocTotal)
+          : undefined;
+      const locationCurrent =
+        typeof rawLocCurrent === 'number' && Number.isFinite(rawLocCurrent) && locationTotal !== undefined
+          ? Math.min(
+              locationTotal,
+              Math.max(1, fraction >= 0.995 ? locationTotal : Math.floor(rawLocCurrent) + 1)
+            )
+          : undefined;
+
       const info: RelocateInfo = {
         fraction,
         cfi: typeof detail.cfi === 'string' ? detail.cfi : '',
         index,
         chapterTitle,
         pageLabel,
+        sectionTotal: total > 0 ? total : undefined,
+        locationCurrent,
+        locationTotal,
       };
       this.#lastRelocateInfo = info;
       this.#callbacks.onRelocate?.(info);

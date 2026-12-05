@@ -22,6 +22,11 @@ import { isLanClientActive, pushStateToPhone } from '../services/lanSync';
 import { loadBookFile, setNativeSelectionMenuSuppressed } from '../services/nativeBridge';
 import { FoliateEngine, RelocateInfo, SelectionInfo, TocItem } from '../reader/FoliateEngine';
 import {
+  formatProgressDisplay,
+  previewProgressAtFraction,
+  ProgressDisplayInput,
+} from '../reader/progressFormat';
+import {
   OverscrollDirection,
   ScrolledOverscrollGuard,
   setScrolledNavArmed,
@@ -113,6 +118,7 @@ export class ReaderView {
   private activeSearchIndex = 0;
 
   private hudVisible = false;
+  private isDraggingProgressSlider = false;
   private isCurling = false;
   private activeCurl: {
     sourceDoc: Document | null;
@@ -325,6 +331,10 @@ export class ReaderView {
     this.bottomHudEl = document.createElement('div');
     this.bottomHudEl.className = 'yj-hud-bottom hidden';
     this.bottomHudEl.innerHTML = `
+      <div class="yj-hud-progress-meta">
+        <span id="yj-rd-progress-chapter" class="yj-hud-progress-chapter">${escapeHtml(this.book.title)}</span>
+        <span id="yj-rd-progress-readout" class="yj-hud-progress-readout">0%</span>
+      </div>
       <div style="display:flex; align-items:center; gap:10px; padding:0 6px;">
         <button id="yj-rd-prev-sec" class="yj-small-btn">上一章</button>
         <input id="yj-rd-progress-slider" type="range" min="0" max="1000" value="0" style="flex:1; accent-color:var(--yj-primary);" />
@@ -391,15 +401,34 @@ export class ReaderView {
       await saveReaderSettings(this.settings);
     });
 
-    const slider = this.bottomHudEl.querySelector('#yj-rd-progress-slider') as HTMLInputElement;
-    slider?.addEventListener('change', () => {
-      const frac = Number(slider.value) / 1000;
-      if (this.mangaScroll) {
-        this.mangaScroll.goToFraction(frac);
-      } else {
-        void this.engine.goToFraction(frac);
-      }
-    });
+    const slider = this.bottomHudEl.querySelector('#yj-rd-progress-slider') as HTMLInputElement | null;
+    if (slider) {
+      slider.addEventListener('pointerdown', () => {
+        this.isDraggingProgressSlider = true;
+      });
+      slider.addEventListener('touchstart', () => {
+        this.isDraggingProgressSlider = true;
+      }, { passive: true });
+      slider.addEventListener('pointerup', () => {
+        this.isDraggingProgressSlider = false;
+      });
+      slider.addEventListener('pointercancel', () => {
+        this.isDraggingProgressSlider = false;
+      });
+      slider.addEventListener('input', () => {
+        this.isDraggingProgressSlider = true;
+        this.updateProgressHudDisplay(this.currentRelocate, Number(slider.value) / 1000);
+      });
+      slider.addEventListener('change', () => {
+        this.isDraggingProgressSlider = false;
+        const frac = Number(slider.value) / 1000;
+        if (this.mangaScroll) {
+          this.mangaScroll.goToFraction(frac);
+        } else {
+          void this.engine.goToFraction(frac);
+        }
+      });
+    }
 
     this.bottomHudEl.querySelector('#yj-rd-prev-sec')?.addEventListener('click', () => {
       const target = Math.max(0, this.currentRelocate.index - 1);
@@ -894,6 +923,37 @@ export class ReaderView {
     }
   }
 
+  private buildProgressInput(info: RelocateInfo): ProgressDisplayInput {
+    const isPageBased =
+      this.engine.isFixedLayout() || Boolean(this.book.isMangaMode) || Boolean(this.mangaScroll);
+    return {
+      fraction: info.fraction || 0,
+      sectionIndex: info.index || 0,
+      sectionTotal: info.sectionTotal ?? this.engine.getSectionCount(),
+      isPageBased,
+      locationCurrent: info.locationCurrent,
+      locationTotal: info.locationTotal,
+    };
+  }
+
+  private updateProgressHudDisplay(info: RelocateInfo, previewFraction?: number): void {
+    const input = this.buildProgressInput(info);
+    const display =
+      previewFraction !== undefined
+        ? previewProgressAtFraction(input, previewFraction)
+        : formatProgressDisplay(input);
+
+    const hudChapterEl = this.bottomHudEl.querySelector('#yj-rd-progress-chapter');
+    const hudReadoutEl = this.bottomHudEl.querySelector('#yj-rd-progress-readout');
+    if (hudChapterEl) hudChapterEl.textContent = info.chapterTitle || this.book.title;
+    if (hudReadoutEl) hudReadoutEl.textContent = display.fullText;
+
+    const prevSecBtn = this.bottomHudEl.querySelector('#yj-rd-prev-sec');
+    const nextSecBtn = this.bottomHudEl.querySelector('#yj-rd-next-sec');
+    if (prevSecBtn) prevSecBtn.textContent = input.isPageBased ? '上一页' : '上一章';
+    if (nextSecBtn) nextSecBtn.textContent = input.isPageBased ? '下一页' : '下一章';
+  }
+
   private handleRelocate(info: RelocateInfo): void {
     if (this.lastRelocatedSectionIndex !== null && this.lastRelocatedSectionIndex !== info.index) {
       this.scrolledOverscroll.markSectionChanged();
@@ -902,19 +962,22 @@ export class ReaderView {
     this.lastRelocatedSectionIndex = info.index;
     this.currentRelocate = info;
     this.readingTracker.notifyActivity();
-    const pct = Math.round((info.fraction || 0) * 100);
+    const input = this.buildProgressInput(info);
+    const display = formatProgressDisplay(input);
     const chEl = this.statusStripEl.querySelector('#yj-st-chapter');
     const pctEl = this.statusStripEl.querySelector('#yj-st-pct');
     if (chEl) chEl.textContent = info.chapterTitle || this.book.title;
-    const isFixed =
-      this.engine.isFixedLayout() || Boolean(this.book.isMangaMode) || Boolean(this.mangaScroll);
-    const pageCommentCount = isFixed ? this.qidian.getFixedPageComments(info.index) : 0;
+    const pageCommentCount = input.isPageBased ? this.qidian.getFixedPageComments(info.index) : 0;
     if (pctEl) {
-      pctEl.textContent = pageCommentCount > 0 ? `💬 ${pageCommentCount} · ${pct}%` : `${pct}%`;
+      pctEl.textContent =
+        pageCommentCount > 0 ? `💬 ${pageCommentCount} · ${display.fullText}` : display.fullText;
     }
 
-    const slider = this.bottomHudEl.querySelector('#yj-rd-progress-slider') as HTMLInputElement | null;
-    if (slider) slider.value = String(Math.round((info.fraction || 0) * 1000));
+    if (!this.isDraggingProgressSlider) {
+      const slider = this.bottomHudEl.querySelector('#yj-rd-progress-slider') as HTMLInputElement | null;
+      if (slider) slider.value = String(Math.round((info.fraction || 0) * 1000));
+      this.updateProgressHudDisplay(info);
+    }
 
     this.updateFixedPageFab();
 
@@ -1509,6 +1572,7 @@ export class ReaderView {
           index: info.index,
           chapterTitle: info.chapterTitle,
           pageLabel: info.pageLabel,
+          sectionTotal: book.sections.length,
         });
       },
       onTapCenter: () => {
@@ -1548,6 +1612,9 @@ export class ReaderView {
     this.hudVisible = visible;
     this.topHudEl.classList.toggle('hidden', !visible);
     this.bottomHudEl.classList.toggle('hidden', !visible);
+    if (visible) {
+      this.updateProgressHudDisplay(this.currentRelocate);
+    }
     this.pageCommentFabEl?.classList.toggle('yj-fab-hidden', !visible);
     this.spreadFabEl?.classList.toggle('yj-fab-hidden', !visible);
     this.updateZoomFab(this.getCurrentMediaZoom());
