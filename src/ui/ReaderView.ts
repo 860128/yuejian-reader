@@ -98,6 +98,7 @@ export class ReaderView {
   private spreadFabEl: HTMLButtonElement | null = null;
   private zoomBarEl: HTMLDivElement | null = null;
   private zoomBarHideTimer: ReturnType<typeof setTimeout> | null = null;
+  private zoomBarHovered = false;
   private spreadModal: MangaSpreadModal | null = null;
   private sheetBackdropEl: HTMLDivElement | null = null;
   private searchStepperEl: HTMLDivElement | null = null;
@@ -194,7 +195,7 @@ export class ReaderView {
     this.qidian.setAnnotations(this.annotations);
 
     this.manga.attachTouchZoom(this.stageEl, this.viewportEl, (scale) => {
-      this.updateZoomFab(scale);
+      this.updateZoomFab(scale, true);
     });
 
     try {
@@ -230,7 +231,7 @@ export class ReaderView {
       } else if (this.isMediaBook()) {
         const savedZoom = readSavedMediaZoom();
         if (Math.abs(savedZoom - 1) >= 0.03) {
-          this.setMediaZoom(savedZoom, false);
+          this.setMediaZoom(savedZoom, false, false);
         }
       }
 
@@ -651,7 +652,7 @@ export class ReaderView {
     return this.manga.getScale();
   }
 
-  private setMediaZoom(nextScale: number, persist = true): number {
+  private setMediaZoom(nextScale: number, persist = true, showBar = true): number {
     const clamped = Math.max(0.4, Math.min(2.5, Number.isFinite(nextScale) ? nextScale : 1));
     const snapped = Math.abs(clamped - 1) < 0.03 ? 1 : Number(clamped.toFixed(2));
     let applied = snapped;
@@ -668,7 +669,7 @@ export class ReaderView {
     if (persist) {
       saveMediaZoom(applied);
     }
-    this.updateZoomFab(applied, true);
+    this.updateZoomFab(applied, showBar);
     const sheetPctEl = document.getElementById('yj-m-zoom-pct');
     if (sheetPctEl) {
       sheetPctEl.textContent = `${Math.round(applied * 100)}%`;
@@ -1416,9 +1417,9 @@ export class ReaderView {
     this.manga.resetZoom(false);
     this.manga.attachTouchZoom(this.stageEl, this.mangaScrollHostEl, (scale) => {
       if (Math.abs(scale - 1) > 0.02 || !this.mangaScroll) {
-        this.updateZoomFab(scale);
+        this.updateZoomFab(scale, true);
       } else {
-        this.updateZoomFab(this.mangaScroll.getZoomScale());
+        this.updateZoomFab(this.mangaScroll.getZoomScale(), false);
       }
     });
 
@@ -1427,7 +1428,7 @@ export class ReaderView {
       bleed: Boolean(this.book.mangaBleed),
       initialZoom: savedZoom,
       onZoomChange: (scale) => {
-        this.updateZoomFab(scale);
+        this.updateZoomFab(scale, false);
       },
       onRelocate: (info) => {
         this.handleRelocate({
@@ -1458,14 +1459,14 @@ export class ReaderView {
 
     this.viewportEl.style.display = '';
     this.manga.attachTouchZoom(this.stageEl, this.viewportEl, (scale) => {
-      this.updateZoomFab(scale);
+      this.updateZoomFab(scale, true);
     });
     await this.engine.goTo(savedIndex);
     const savedZoom = readSavedMediaZoom();
     if (this.isMediaBook() && Math.abs(savedZoom - 1) >= 0.03) {
-      this.setMediaZoom(savedZoom, false);
+      this.setMediaZoom(savedZoom, false, false);
     } else {
-      this.updateZoomFab(this.manga.getScale());
+      this.updateZoomFab(this.manga.getScale(), false);
     }
     this.updateFixedPageFab();
   }
@@ -1716,15 +1717,18 @@ export class ReaderView {
       if (this.zoomBarHideTimer) clearTimeout(this.zoomBarHideTimer);
       this.zoomBarHideTimer = setTimeout(() => {
         this.zoomBarHideTimer = null;
-        this.updateZoomFab(this.getCurrentMediaZoom(), false);
-      }, 2400);
+        if (!this.zoomBarHovered) {
+          this.updateZoomFab(this.getCurrentMediaZoom(), false);
+        }
+      }, 1800);
     }
 
     const activeZoomBar =
       this.isMediaBook() &&
-      (Math.abs(scale - 1) > 0.02 || this.hudVisible || showBriefly || this.zoomBarHideTimer !== null);
+      (this.hudVisible || showBriefly || this.zoomBarHideTimer !== null || this.zoomBarHovered);
 
     if (!activeZoomBar) {
+      this.zoomBarHovered = false;
       this.zoomBarEl?.remove();
       this.zoomBarEl = null;
       return;
@@ -1736,6 +1740,23 @@ export class ReaderView {
       bar.addEventListener('pointerdown', (e) => e.stopPropagation());
       bar.addEventListener('pointerup', (e) => e.stopPropagation());
       bar.addEventListener('click', (e) => e.stopPropagation());
+      bar.addEventListener('mouseenter', () => {
+        this.zoomBarHovered = true;
+        if (this.zoomBarHideTimer) {
+          clearTimeout(this.zoomBarHideTimer);
+          this.zoomBarHideTimer = null;
+        }
+      });
+      bar.addEventListener('mouseleave', () => {
+        this.zoomBarHovered = false;
+        if (!this.hudVisible) {
+          if (this.zoomBarHideTimer) clearTimeout(this.zoomBarHideTimer);
+          this.zoomBarHideTimer = setTimeout(() => {
+            this.zoomBarHideTimer = null;
+            this.updateZoomFab(this.getCurrentMediaZoom(), false);
+          }, 1200);
+        }
+      });
       bar.innerHTML = `
         <button id="yj-zb-out" type="button" class="yj-zoom-bar-btn" title="缩小 (Ctrl + -)">−</button>
         <span id="yj-zb-pct" class="yj-zoom-bar-label">100%</span>
