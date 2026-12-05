@@ -7,7 +7,7 @@ export interface MangaConfig {
 }
 
 const BLEED_STYLE_ID = 'yuejian-manga-bleed';
-const MIN_SCALE = 1.0;
+const MIN_SCALE = 0.4;
 const MAX_SCALE = 4.0;
 const DOUBLE_TAP_SCALE = 2.2;
 const ZOOM_THRESHOLD = 1.02;
@@ -157,6 +157,28 @@ export class MangaController {
 
   resetZoom(animated = true): void {
     this.#applyTransform(1, 0, 0, animated);
+  }
+
+  setScale(nextScale: number, animated = false): number {
+    const clamped = clamp(Number.isFinite(nextScale) ? nextScale : 1, MIN_SCALE, MAX_SCALE);
+    const targetScale = Math.abs(clamped - 1) < 0.03 ? 1 : clamped;
+    const stage = this.#stageEl;
+    if (!stage) {
+      return this.#scale;
+    }
+    const stageRect = stage.getBoundingClientRect();
+    const cx = stageRect.width / 2;
+    const cy = stageRect.height / 2;
+    const anchorX = (cx - this.#tx) / Math.max(0.01, this.#scale);
+    const anchorY = (cy - this.#ty) / Math.max(0.01, this.#scale);
+    const nextTx = cx - anchorX * targetScale;
+    const nextTy = cy - anchorY * targetScale;
+    this.#applyTransform(targetScale, nextTx, nextTy, animated);
+    return this.#scale;
+  }
+
+  zoomBy(delta: number, animated = false): number {
+    return this.setScale(this.#scale + delta, animated);
   }
 
   attachTouchZoom(
@@ -388,7 +410,7 @@ export class MangaController {
         }
         if (e.touches.length === 0) {
           mode = 'none';
-          if (this.#scale < ZOOM_THRESHOLD) {
+          if (this.#scale >= 0.94 && this.#scale <= ZOOM_THRESHOLD) {
             this.resetZoom(true);
           }
         }
@@ -480,6 +502,9 @@ export class MangaController {
       const minTy = Math.min(0, stageRect.height * (1 - scale));
       tx = clamp(rawTx, minTx, 0);
       ty = clamp(rawTy, minTy, 0);
+    } else if (scale < 1) {
+      tx = (stageRect.width * (1 - scale)) / 2;
+      ty = (stageRect.height * (1 - scale)) / 2;
     }
 
     const prevScale = this.#scale;

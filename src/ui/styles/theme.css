@@ -898,7 +898,7 @@ body {
   width: 100%;
   height: 100%;
   overflow-y: auto;
-  overflow-x: hidden;
+  overflow-x: auto;
   -webkit-overflow-scrolling: touch;
   background: #0d0d0f;
   overscroll-behavior: contain;
@@ -906,6 +906,57 @@ body {
 }
 .yj-manga-scroll-container::-webkit-scrollbar {
   display: none;
+}
+
+.yj-manga-scroll-track {
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.yj-zoom-bar {
+  position: absolute;
+  left: 16px;
+  bottom: calc(30px + env(safe-area-inset-bottom));
+  z-index: 32;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  border-radius: 999px;
+  background: rgba(24, 24, 27, 0.88);
+  color: #f4f4f5;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.34);
+  backdrop-filter: blur(8px);
+  font-size: 12px;
+  font-weight: 600;
+  user-select: none;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.yj-zoom-bar-btn {
+  border: none;
+  background: transparent;
+  color: #f4f4f5;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.yj-zoom-bar-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.yj-zoom-bar-label {
+  padding: 0 4px;
+  min-width: 44px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .yj-manga-page-slot {

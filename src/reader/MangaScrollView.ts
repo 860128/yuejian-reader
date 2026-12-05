@@ -25,8 +25,37 @@ export interface MangaScrollRelocateInfo {
 export interface MangaScrollMountOptions {
   initialIndex?: number;
   bleed?: boolean;
+  initialZoom?: number;
   onRelocate?: (info: MangaScrollRelocateInfo) => void;
   onTapCenter?: () => void;
+  onZoomChange?: (scale: number) => void;
+}
+
+const MIN_MANGA_SCROLL_ZOOM = 0.4;
+const MAX_MANGA_SCROLL_ZOOM = 2.5;
+
+/**
+ * Computes the layout width for the vertical manga strip column.
+ * Narrow screens (<= 860px) remain full-width (100% bleed at 1.0x), while wide
+ * desktop screens fit a comfortable single-page reading column by default (~72%
+ * of viewport height) instead of stretching edge-to-edge.
+ */
+export function computeMangaScrollContentWidth(
+  containerWidth: number,
+  containerHeight: number,
+  zoomScale = 1
+): number {
+  const safeW = Math.max(240, containerWidth || 360);
+  const safeH = Math.max(320, containerHeight || 640);
+  const clampedScale = Math.max(
+    MIN_MANGA_SCROLL_ZOOM,
+    Math.min(MAX_MANGA_SCROLL_ZOOM, Number.isFinite(zoomScale) ? zoomScale : 1)
+  );
+  const baseWidth =
+    safeW <= 860
+      ? safeW
+      : Math.min(safeW - 32, Math.max(520, Math.min(820, Math.round(safeH * 0.72))));
+  return Math.max(240, Math.min(Math.round(safeW * MAX_MANGA_SCROLL_ZOOM), Math.round(baseWidth * clampedScale)));
 }
 
 type SlotStatus = 'unloaded' | 'loading' | 'loaded';
@@ -309,9 +338,11 @@ function buildChapterTitleMap(book: FoliateBookLike): string[] {
 export class MangaScrollView {
   #container: HTMLElement | null = null;
   #scrollEl: HTMLDivElement | null = null;
+  #trackEl: HTMLDivElement | null = null;
   #book: FoliateBookLike | null = null;
   #opts: MangaScrollMountOptions = {};
   #bleed = false;
+  #zoomScale = 1;
 
   #slots: SlotRecord[] = [];
   #chapterTitles: string[] = [];
@@ -327,10 +358,69 @@ export class MangaScrollView {
   #scrollRafId: number | null = null;
   #resizeRafId: number | null = null;
   #lastWidth = 0;
+  #lastHeight = 0;
   #estimatedHeight = 520;
   #mountToken = 0;
   #destroyed = false;
   #tapCandidate: TapCandidate | null = null;
+
+  #getContentWidth(): number {
+    const cw = this.#scrollEl?.clientWidth || this.#container?.clientWidth || this.#lastWidth || 360;
+    const ch = this.#scrollEl?.clientHeight || this.#container?.clientHeight || this.#lastHeight || 640;
+    return computeMangaScrollContentWidth(cw, ch, this.#zoomScale);
+  }
+
+  getZoomScale(): number {
+    return this.#zoomScale;
+  }
+
+  setZoomScale(nextScale: number): number {
+    const clamped = Math.max(
+      MIN_MANGA_SCROLL_ZOOM,
+      Math.min(MAX_MANGA_SCROLL_ZOOM, Number.isFinite(nextScale) ? nextScale : 1)
+    );
+    const snapped = Math.abs(clamped - 1) < 0.03 ? 1 : clamped;
+    if (Math.abs(snapped - this.#zoomScale) < 0.001) {
+      return this.#zoomScale;
+    }
+
+    const scrollEl = this.#scrollEl;
+    const anchorIdx = this.#findActiveIndexAtScroll();
+    const anchorSlot = this.#slots[anchorIdx];
+    const oldAnchorHeight = anchorSlot
+      ? Math.max(1, anchorSlot.el.getBoundingClientRect().height || anchorSlot.el.offsetHeight)
+      : 1;
+    const offsetRatio =
+      anchorSlot && scrollEl
+        ? Math.max(0, Math.min(1, (scrollEl.scrollTop - anchorSlot.el.offsetTop) / oldAnchorHeight))
+        : 0;
+
+    this.#zoomScale = snapped;
+    if (scrollEl && this.#trackEl) {
+      const cw = scrollEl.clientWidth || this.#container?.clientWidth || 360;
+      const ch = scrollEl.clientHeight || this.#container?.clientHeight || 640;
+      this.#trackEl.style.width = `${computeMangaScrollContentWidth(cw, ch, snapped)}px`;
+      this.#handleContainerResize(cw, ch, true);
+      if (anchorSlot) {
+        const newAnchorHeight = Math.max(
+          1,
+          anchorSlot.el.getBoundingClientRect().height || anchorSlot.el.offsetHeight
+        );
+        scrollEl.scrollTop = Math.max(0, anchorSlot.el.offsetTop + offsetRatio * newAnchorHeight);
+      }
+    }
+
+    this.#opts.onZoomChange?.(this.#zoomScale);
+    return this.#zoomScale;
+  }
+
+  zoomBy(delta: number): number {
+    return this.setZoomScale(this.#zoomScale + delta);
+  }
+
+  resetZoom(): number {
+    return this.setZoomScale(1);
+  }
 
   async mount(container: HTMLElement, book: FoliateBookLike, opts: MangaScrollMountOptions = {}): Promise<void> {
     this.destroy();
@@ -341,6 +431,11 @@ export class MangaScrollView {
     this.#book = book;
     this.#opts = opts;
     this.#bleed = Boolean(opts.bleed);
+    const initZoom =
+      typeof opts.initialZoom === 'number' && Number.isFinite(opts.initialZoom)
+        ? Math.max(MIN_MANGA_SCROLL_ZOOM, Math.min(MAX_MANGA_SCROLL_ZOOM, opts.initialZoom))
+        : 1;
+    this.#zoomScale = Math.abs(initZoom - 1) < 0.03 ? 1 : initZoom;
 
     const abortController = new AbortController();
     this.#abortController = abortController;
@@ -351,10 +446,19 @@ export class MangaScrollView {
     scrollEl.style.overflowAnchor = 'none';
     this.#scrollEl = scrollEl;
 
-    const estHeight = Math.round(container.clientWidth * 1.42) || 520;
+    const cw = container.clientWidth || 360;
+    const ch = container.clientHeight || 640;
+    const contentWidth = computeMangaScrollContentWidth(cw, ch, this.#zoomScale);
+    const estHeight = Math.round(contentWidth * 1.42) || 520;
     this.#estimatedHeight = estHeight;
-    this.#lastWidth = container.clientWidth;
+    this.#lastWidth = cw;
+    this.#lastHeight = ch;
     this.#chapterTitles = buildChapterTitleMap(book);
+
+    const trackEl = document.createElement('div');
+    trackEl.className = 'yj-manga-scroll-track';
+    trackEl.style.width = `${contentWidth}px`;
+    this.#trackEl = trackEl;
 
     const sections = book.sections ?? [];
     const fragment = document.createDocumentFragment();
@@ -373,7 +477,8 @@ export class MangaScrollView {
       };
     });
 
-    scrollEl.appendChild(fragment);
+    trackEl.appendChild(fragment);
+    scrollEl.appendChild(trackEl);
     container.replaceChildren(scrollEl);
 
     if (sections.length === 0) {
@@ -504,6 +609,7 @@ export class MangaScrollView {
 
     this.#scrollEl?.remove();
     this.#scrollEl = null;
+    this.#trackEl = null;
     this.#container = null;
     this.#book = null;
     this.#slots = [];
@@ -513,6 +619,8 @@ export class MangaScrollView {
     this.#activeIndex = 0;
     this.#lastEmittedIndex = -1;
     this.#lastEmittedFraction = -1;
+    this.#lastWidth = 0;
+    this.#lastHeight = 0;
   }
 
   #attachEventListeners(scrollEl: HTMLDivElement, signal: AbortSignal): void {
@@ -617,16 +725,27 @@ export class MangaScrollView {
         this.#resizeRafId = null;
         if (this.#destroyed || !this.#scrollEl) return;
         const width = this.#scrollEl.clientWidth;
-        if (width <= 0 || Math.abs(width - this.#lastWidth) <= 2) return;
+        const height = this.#scrollEl.clientHeight;
+        if (
+          width <= 0 ||
+          (Math.abs(width - this.#lastWidth) <= 2 && Math.abs(height - this.#lastHeight) <= 2)
+        ) {
+          return;
+        }
         this.#lastWidth = width;
-        this.#handleContainerResize(width);
+        this.#lastHeight = height;
+        this.#handleContainerResize(width, height);
       });
     });
     this.#resizeObserver.observe(scrollEl);
   }
 
-  #handleContainerResize(width: number): void {
-    const newEst = Math.round(width * 1.42) || 520;
+  #handleContainerResize(width: number, height = this.#lastHeight, preserveViaAnchor = false): void {
+    const contentWidth = computeMangaScrollContentWidth(width, height, this.#zoomScale);
+    if (this.#trackEl) {
+      this.#trackEl.style.width = `${contentWidth}px`;
+    }
+    const newEst = Math.round(contentWidth * 1.42) || 520;
     this.#estimatedHeight = newEst;
 
     for (const slot of this.#slots) {
@@ -636,17 +755,34 @@ export class MangaScrollView {
       }
       if (slot.status !== 'loaded') continue;
 
-      if (slot.kind === 'svg' && slot.iframe && slot.vw && slot.vh) {
+      if (slot.kind === 'image') {
         const oldH = slot.el.getBoundingClientRect().height || slot.el.offsetHeight;
-        const height = Math.max(1, Math.round(width * (slot.vh / slot.vw)));
-        slot.iframe.style.height = `${height}px`;
-        this.#setSlotHeightPreservingScroll(slot, oldH, height);
+        const ratio = slot.vw && slot.vh && slot.vw > 0 ? slot.vh / slot.vw : 1.42;
+        const nextH = Math.max(1, Math.round(contentWidth * ratio));
+        if (preserveViaAnchor) {
+          slot.el.style.minHeight = `${nextH}px`;
+        } else {
+          this.#setSlotHeightPreservingScroll(slot, oldH, nextH);
+        }
+      } else if (slot.kind === 'svg' && slot.iframe && slot.vw && slot.vh) {
+        const oldH = slot.el.getBoundingClientRect().height || slot.el.offsetHeight;
+        const nextH = Math.max(1, Math.round(contentWidth * (slot.vh / slot.vw)));
+        slot.iframe.style.height = `${nextH}px`;
+        if (preserveViaAnchor) {
+          slot.el.style.minHeight = `${nextH}px`;
+        } else {
+          this.#setSlotHeightPreservingScroll(slot, oldH, nextH);
+        }
       } else if (slot.kind === 'pdf' && slot.iframe && slot.vw && slot.vh) {
         const oldH = slot.el.getBoundingClientRect().height || slot.el.offsetHeight;
-        const scale = Math.max(0.2, width / slot.vw);
-        const height = Math.max(1, Math.round(slot.vh * scale));
-        slot.iframe.style.height = `${height}px`;
-        this.#setSlotHeightPreservingScroll(slot, oldH, height);
+        const scale = Math.max(0.2, contentWidth / slot.vw);
+        const nextH = Math.max(1, Math.round(slot.vh * scale));
+        slot.iframe.style.height = `${nextH}px`;
+        if (preserveViaAnchor) {
+          slot.el.style.minHeight = `${nextH}px`;
+        } else {
+          this.#setSlotHeightPreservingScroll(slot, oldH, nextH);
+        }
         const doc = slot.iframe.contentDocument;
         if (doc && slot.onZoom) {
           void Promise.resolve(slot.onZoom({ doc, scale })).catch(() => {});
@@ -659,7 +795,11 @@ export class MangaScrollView {
           Math.ceil(doc.documentElement?.scrollHeight || doc.body?.scrollHeight || newEst)
         );
         slot.iframe.style.height = `${measured}px`;
-        this.#setSlotHeightPreservingScroll(slot, oldH, measured);
+        if (preserveViaAnchor) {
+          slot.el.style.minHeight = `${measured}px`;
+        } else {
+          this.#setSlotHeightPreservingScroll(slot, oldH, measured);
+        }
       }
     }
   }
@@ -878,11 +1018,11 @@ export class MangaScrollView {
     }
 
     const metaDims = parseViewportDimensions(doc);
-    const containerWidth = scrollEl.clientWidth || this.#container?.clientWidth || 360;
-    const vw = metaDims?.vw ?? (doc.documentElement?.scrollWidth || containerWidth || 800);
+    const contentWidth = this.#getContentWidth();
+    const vw = metaDims?.vw ?? (doc.documentElement?.scrollWidth || contentWidth || 800);
     const vh = metaDims?.vh ?? (doc.documentElement?.scrollHeight || Math.round(vw * 1.42));
 
-    const scale = Math.max(0.2, containerWidth / vw);
+    const scale = Math.max(0.2, contentWidth / vw);
     const height = Math.max(1, Math.round(vh * scale));
     const oldHeight = slot.el.getBoundingClientRect().height || slot.el.offsetHeight || this.#estimatedHeight;
 
@@ -957,15 +1097,19 @@ export class MangaScrollView {
         slot.iframe = undefined;
         slot.el.replaceChildren(img);
 
-        const containerWidth = scrollEl.clientWidth || slot.el.clientWidth || 360;
+        const contentWidth = this.#getContentWidth();
         const naturalRatio =
           img.naturalWidth > 0 && img.naturalHeight > 0 ? img.naturalHeight / img.naturalWidth : 1.42;
         const measured = Math.max(
           1,
-          Math.round(img.getBoundingClientRect().height || containerWidth * naturalRatio)
+          Math.round(img.getBoundingClientRect().height || contentWidth * naturalRatio)
         );
         this.#setSlotHeightPreservingScroll(slot, oldHeight, measured);
         slot.kind = 'image';
+        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+          slot.vw = img.naturalWidth;
+          slot.vh = img.naturalHeight;
+        }
         slot.status = 'loaded';
         return;
       }
@@ -975,8 +1119,8 @@ export class MangaScrollView {
     const firstSvg = svgs[0];
     if (firstSvg) {
       const { vw, vh } = parseSvgDimensions(firstSvg, doc);
-      const containerWidth = scrollEl.clientWidth || this.#container?.clientWidth || 360;
-      const height = Math.max(1, Math.round(containerWidth * (vh / vw)));
+      const contentWidth = this.#getContentWidth();
+      const height = Math.max(1, Math.round(contentWidth * (vh / vw)));
       const oldHeight = slot.el.getBoundingClientRect().height || slot.el.offsetHeight || this.#estimatedHeight;
 
       firstSvg.removeAttribute('width');
