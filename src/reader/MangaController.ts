@@ -16,6 +16,7 @@ export class MangaController {
   #isMangaMode = false;
   #mangaRtl = false;
   #mangaBleed = false;
+  #isFixedLayout = false;
 
   #stageEl: HTMLElement | null = null;
   #targetEl: HTMLElement | null = null;
@@ -99,16 +100,21 @@ export class MangaController {
     }
   }
 
+  setFixedLayout(fixed: boolean): void {
+    this.#isFixedLayout = fixed;
+    this.applyBleedToActiveDocs();
+  }
+
   applyBleedToActiveDocs(): void {
     const contents = this.#view?.renderer?.getContents?.() ?? [];
     for (const item of contents) {
       if (item.doc) {
-        this.applyBleedCss(item.doc);
+        this.applyBleedCss(item.doc, this.#isFixedLayout);
       }
     }
   }
 
-  applyBleedCss(doc: Document): void {
+  applyBleedCss(doc: Document, isFixedLayout = this.#isFixedLayout): void {
     const existing = doc.getElementById(BLEED_STYLE_ID);
 
     if (!this.#mangaBleed) {
@@ -120,28 +126,51 @@ export class MangaController {
     if (!container) return;
 
     const styleEl =
-      (existing as HTMLStyleElement | null) ?? doc.createElement('style');
+      (existing as HTMLStyleElement | null) ??
+      (doc.createElementNS('http://www.w3.org/1999/xhtml', 'style') as unknown as HTMLStyleElement);
     styleEl.id = BLEED_STYLE_ID;
-    styleEl.textContent = `
-      html, body {
-        margin: 0 !important;
-        padding: 0 !important;
-        background: #0d0d0f !important;
-        width: 100% !important;
-        height: 100% !important;
-        overflow: hidden !important;
-        display: flex !important;
-        align-items: center !important;
-        justify-content: center !important;
-      }
-      img, svg, image {
-        max-width: 100vw !important;
-        max-height: 100vh !important;
-        object-fit: contain !important;
-        display: block !important;
-        margin: 0 auto !important;
-      }
-    `;
+    styleEl.textContent = isFixedLayout
+      ? `
+        html, body {
+          margin: 0 !important;
+          padding: 0 !important;
+          background: #0d0d0f !important;
+          width: 100% !important;
+          height: 100% !important;
+          overflow: hidden !important;
+          display: flex !important;
+          align-items: center !important;
+          justify-content: center !important;
+        }
+        img, svg, image {
+          max-width: 100% !important;
+          max-height: 100% !important;
+          object-fit: contain !important;
+          display: block !important;
+          margin: 0 auto !important;
+        }
+      `
+      : `
+        html, body {
+          background-color: #0d0d0f !important;
+          color: #e4e4e7 !important;
+        }
+        body {
+          padding-left: 0 !important;
+          padding-right: 0 !important;
+        }
+        p, div, figure {
+          margin-top: 0 !important;
+          margin-bottom: 0 !important;
+        }
+        img, svg {
+          max-width: 100% !important;
+          height: auto !important;
+          object-fit: contain !important;
+          display: block !important;
+          margin: 0 auto !important;
+        }
+      `;
     if (!existing) {
       container.appendChild(styleEl);
     }

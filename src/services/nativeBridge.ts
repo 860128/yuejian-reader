@@ -183,7 +183,8 @@ export async function pickLocalBookFiles(): Promise<{
 
 export async function loadBookFile(
   book: BookRecord,
-  webBlobFallback?: Blob
+  webBlobFallback?: Blob,
+  onProgress?: (loaded: number, total: number) => void
 ): Promise<File> {
   if (isNativeAndroid() && book.nativePath) {
     const srcUrl = Capacitor.convertFileSrc(book.nativePath);
@@ -205,19 +206,57 @@ export async function loadBookFile(
     }
     const streamUrl = `${window.location.origin}/api/book-file?path=${encodeURIComponent(book.nativePath)}`;
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 15_000);
+    let timer = setTimeout(() => ctrl.abort(), 15_000);
+    const resetIdleTimer = (ms: number) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => ctrl.abort(), ms);
+    };
+
     try {
       const response = await fetch(streamUrl, { signal: ctrl.signal });
-      if (response.ok) {
-        const blob = await response.blob();
-        if (blob.size > 0 && blob.size <= 150 * 1024 * 1024) {
-          void saveBookBlob(book.id, blob).catch(() => {});
-        }
-        return new File([blob], book.fileName, {
-          type: blob.type || undefined,
-        });
+      if (!response.ok) {
+        throw new Error(`无法从手机端读取书籍文件 (HTTP ${response.status}): ${book.fileName}`);
       }
-      throw new Error(`无法从手机端读取书籍文件 (HTTP ${response.status}): ${book.fileName}`);
+
+      const totalHeader = Number(response.headers.get('content-length') || 0);
+      const total = totalHeader > 0 ? totalHeader : book.fileSize || 0;
+      const mimeType = response.headers.get('content-type') || undefined;
+
+      let blob: Blob;
+      if (response.body && typeof response.body.getReader === 'function') {
+        const reader = response.body.getReader();
+        const chunks: BlobPart[] = [];
+        let loaded = 0;
+        let lastNotifyAt = 0;
+        resetIdleTimer(25_000);
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            chunks.push(value);
+            loaded += value.byteLength;
+            resetIdleTimer(25_000);
+            const now = Date.now();
+            if (now - lastNotifyAt >= 120) {
+              lastNotifyAt = now;
+              onProgress?.(loaded, total);
+            }
+          }
+        }
+        onProgress?.(loaded, total);
+        blob = new Blob(chunks, { type: mimeType });
+      } else {
+        resetIdleTimer(60_000);
+        blob = await response.blob();
+      }
+
+      if (blob.size > 0 && blob.size <= 150 * 1024 * 1024) {
+        void saveBookBlob(book.id, blob).catch(() => {});
+      }
+      return new File([blob], book.fileName, {
+        type: blob.type || mimeType,
+      });
     } catch (e) {
       if ((e as Error)?.name === 'AbortError') {
         throw new Error(`连接手机超时（请唤醒手机屏幕或确认开启电脑端服务）：${book.title || book.fileName}`);

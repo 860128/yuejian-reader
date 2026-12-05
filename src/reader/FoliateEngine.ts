@@ -797,9 +797,12 @@ export class FoliateEngine {
 
     if (!fixed) {
       renderer.setAttribute('flow', settings.flow);
-      renderer.setAttribute('margin', `${settings.pageMargin}px`);
-      renderer.setAttribute('gap', '6%');
-      renderer.setAttribute('max-inline-size', '720px');
+      renderer.setAttribute('margin', this.#mangaBleed ? '0px' : `${settings.pageMargin}px`);
+      renderer.setAttribute('gap', this.#mangaBleed ? '0%' : '6%');
+      renderer.setAttribute(
+        'max-inline-size',
+        this.#mangaBleed ? (settings.flow === 'scrolled' ? '760px' : '100%') : '720px'
+      );
       renderer.setAttribute('max-column-count', '1');
       if (settings.flow === 'paginated' && settings.pageTurnMode === 'slide') {
         renderer.setAttribute('animated', '');
@@ -819,6 +822,7 @@ export class FoliateEngine {
         }
       }
       renderer.setStyles?.('');
+      renderer.expandView?.();
     }
   }
 

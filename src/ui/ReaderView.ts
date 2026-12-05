@@ -100,6 +100,8 @@ export class ReaderView {
   private zoomBarHideTimer: ReturnType<typeof setTimeout> | null = null;
   private zoomBarRemoveTimer: ReturnType<typeof setTimeout> | null = null;
   private zoomBarHovered = false;
+  private isClosed = false;
+  private loadingOverlayEl: HTMLDivElement | null = null;
   private spreadModal: MangaSpreadModal | null = null;
   private sheetBackdropEl: HTMLDivElement | null = null;
   private searchStepperEl: HTMLDivElement | null = null;
@@ -178,13 +180,16 @@ export class ReaderView {
   }
 
   public async mount(): Promise<void> {
+    this.isClosed = false;
     this.settings = await getReaderSettings();
     this.annotations = await getAnnotationsByBook(this.book.id);
+    if (this.isClosed) return;
 
     this.buildShell();
     this.applyAppThemeToShell();
 
     await this.engine.mount(this.viewportEl);
+    if (this.isClosed) return;
     this.pageCurl.mount(this.stageEl);
     this.qidian.mount(this.stageEl);
     this.readingTracker.start(this.book.id);
@@ -199,13 +204,30 @@ export class ReaderView {
       this.updateZoomFab(scale, true);
     });
 
+    this.showLoadingOverlay(`正在打开《${this.book.title}》…`);
+
     try {
       const blob = await getBookBlob(this.book.id);
-      const file = await loadBookFile(this.book, blob);
+      if (this.isClosed) return;
+      const file = await loadBookFile(this.book, blob, (loaded, total) => {
+        const mb = (loaded / (1024 * 1024)).toFixed(1);
+        if (total > 0) {
+          const totalMb = (total / (1024 * 1024)).toFixed(1);
+          const pct = Math.min(100, Math.round((loaded / total) * 100));
+          this.updateLoadingOverlay(`正在从手机加载《${this.book.title}》… ${mb} / ${totalMb} MB (${pct}%)`);
+        } else {
+          this.updateLoadingOverlay(`正在从手机加载《${this.book.title}》… ${mb} MB`);
+        }
+      });
+      if (this.isClosed) return;
+      this.updateLoadingOverlay(`正在解析书页排版…`);
+
       await this.engine.openFile(file, this.book, this.settings);
+      if (this.isClosed) return;
 
       this.qidian.reconnectView();
       this.manga.setView(this.engine.view);
+      this.manga.setFixedLayout(this.engine.isFixedLayout());
       if (this.book.isMangaMode) {
         this.manga.setConfig({
           isMangaMode: true,
@@ -222,8 +244,15 @@ export class ReaderView {
       } else if (typeof this.initialJump?.sectionIndex === 'number') {
         await this.engine.goTo(this.initialJump.sectionIndex);
       }
+      if (this.isClosed) return;
 
-      if (this.book.mangaScroll) {
+      const shouldEnterMangaScroll =
+        Boolean(this.book.mangaScroll) ||
+        (this.settings.flow === 'scrolled' &&
+          Boolean(this.book.isMangaMode) &&
+          this.book.mangaScroll !== false);
+
+      if (shouldEnterMangaScroll) {
         await this.enterMangaScrollMode(
           typeof this.initialJump?.sectionIndex === 'number'
             ? this.initialJump.sectionIndex
@@ -235,6 +264,7 @@ export class ReaderView {
           this.setMediaZoom(savedZoom, false, false);
         }
       }
+      if (this.isClosed) return;
 
       if (this.initialJump?.searchQuery) {
         const q = this.initialJump.searchQuery;
@@ -253,15 +283,54 @@ export class ReaderView {
 
       this.qidian.setAnnotations(this.annotations);
       this.updateFixedPageFab();
+      this.hideLoadingOverlay();
     } catch (e) {
-      this.viewportEl.innerHTML = `<div style="padding:40px 24px; text-align:center; color:var(--yj-text-secondary);">
+      if (this.isClosed) return;
+      this.hideLoadingOverlay();
+      this.viewportEl.style.display = '';
+      this.viewportEl.innerHTML = `<div style="padding:48px 24px; text-align:center; color:#d4d4d8; display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%; box-sizing:border-box;">
         <div style="font-size:28px; margin-bottom:10px;">⚠️</div>
-        <div style="font-weight:700; margin-bottom:6px;">无法打开本书</div>
-        <div style="font-size:13px;">${(e as Error).message || '文件格式不受支持或已损坏'}</div>
-        <button id="yj-err-back" class="yj-pill-btn-primary" style="margin-top:16px;">返回书架</button>
+        <div style="font-weight:700; font-size:16px; margin-bottom:6px;">无法打开本书</div>
+        <div style="font-size:13px; opacity:0.8; max-width:360px; line-height:1.5;">${escapeHtml((e as Error).message || '文件格式不受支持或已损坏')}</div>
+        <div style="display:flex; gap:10px; margin-top:18px;">
+          <button id="yj-err-retry" class="yj-pill-btn-primary">🔄 重试加载</button>
+          <button id="yj-err-back" class="yj-small-btn">返回书架</button>
+        </div>
       </div>`;
+      this.viewportEl.querySelector('#yj-err-retry')?.addEventListener('click', () => void this.mount());
       this.viewportEl.querySelector('#yj-err-back')?.addEventListener('click', () => this.close());
     }
+  }
+
+  private showLoadingOverlay(message: string): void {
+    this.hideLoadingOverlay();
+    const el = document.createElement('div');
+    el.style.cssText =
+      'position:absolute; inset:0; z-index:42; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:24px; pointer-events:auto;';
+    el.innerHTML = `
+      <div style="background:rgba(24,24,27,0.88); color:#f4f4f5; padding:16px 20px; border-radius:14px; border:1px solid rgba(255,255,255,0.12); box-shadow:0 8px 28px rgba(0,0,0,0.32); text-align:center; max-width:340px;">
+        <div id="yj-rd-loading-text" style="font-size:14px; font-weight:600; line-height:1.5;">${escapeHtml(message)}</div>
+        <button id="yj-rd-loading-back" type="button" class="yj-small-btn" style="margin-top:12px; color:#f4f4f5; border-color:rgba(255,255,255,0.22); background:rgba(255,255,255,0.08);">返回书架</button>
+      </div>
+    `;
+    el.querySelector('#yj-rd-loading-back')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.close();
+    });
+    this.stageEl.appendChild(el);
+    this.loadingOverlayEl = el;
+  }
+
+  private updateLoadingOverlay(message: string): void {
+    const txt = this.loadingOverlayEl?.querySelector('#yj-rd-loading-text');
+    if (txt) {
+      txt.textContent = message;
+    }
+  }
+
+  private hideLoadingOverlay(): void {
+    this.loadingOverlayEl?.remove();
+    this.loadingOverlayEl = null;
   }
 
   private buildShell(): void {
@@ -406,9 +475,10 @@ export class ReaderView {
       this.attachScrolledTouchOverscroll(doc, docCtrl.signal);
     }
     if (this.book.isMangaMode && this.book.mangaBleed) {
-      this.manga.applyBleedCss(doc);
+      this.manga.applyBleedCss(doc, this.engine.isFixedLayout());
     }
     this.refreshScrolledChapterNav(doc, index);
+    this.engine.expandView();
   }
 
   private refreshScrolledChapterNav(doc?: Document, sectionIndex?: number): void {
@@ -1459,10 +1529,13 @@ export class ReaderView {
     this.mangaScrollHostEl = null;
 
     this.viewportEl.style.display = '';
+    this.manga.setFixedLayout(this.engine.isFixedLayout());
+    this.engine.applySettings(this.settings, this.book.mangaBleed);
     this.manga.attachTouchZoom(this.stageEl, this.viewportEl, (scale) => {
       this.updateZoomFab(scale, true);
     });
     await this.engine.goTo(savedIndex);
+    this.engine.expandView();
     const savedZoom = readSavedMediaZoom();
     if (this.isMediaBook() && Math.abs(savedZoom - 1) >= 0.03) {
       this.setMediaZoom(savedZoom, false, false);
@@ -2041,7 +2114,7 @@ export class ReaderView {
     panel.className = 'yj-sheet-panel';
 
     const render = () => {
-      const isScroll = Boolean(this.book.mangaScroll);
+      const isScroll = Boolean(this.mangaScroll || this.book.mangaScroll);
       panel.innerHTML = `
         <div style="display:flex; justify-content:space-between; align-items:center;">
           <div style="font-weight:700; font-size:16px;">🖼️ 漫画与固定版式增强</div>
@@ -2106,14 +2179,14 @@ export class ReaderView {
 
       panel.querySelector('#yj-sheet-close')?.addEventListener('click', () => this.closeSheet());
       panel.querySelector('#yj-m-mode-paged')?.addEventListener('click', async () => {
-        if (!this.book.mangaScroll) return;
+        if (!this.mangaScroll && !this.book.mangaScroll) return;
         this.book.mangaScroll = false;
         await saveBook(this.book);
         await this.exitMangaScrollMode();
         render();
       });
       panel.querySelector('#yj-m-mode-scroll')?.addEventListener('click', async () => {
-        if (this.book.mangaScroll) return;
+        if (this.mangaScroll) return;
         this.book.mangaScroll = true;
         this.book.isMangaMode = true;
         this.book.wordCount = 0;
@@ -2180,6 +2253,7 @@ export class ReaderView {
         this.mangaScroll?.setBleed(checked);
         this.applyAppThemeToShell();
         this.engine.applySettings(this.settings, checked);
+        this.engine.expandView();
         await saveBook(this.book);
         render();
       });
@@ -2597,6 +2671,8 @@ export class ReaderView {
   }
 
   public close(): void {
+    this.isClosed = true;
+    this.hideLoadingOverlay();
     this.focusGuardAbort?.abort();
     this.focusGuardAbort = null;
     this.desktopInputAbort?.abort();
