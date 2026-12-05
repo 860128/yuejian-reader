@@ -42,11 +42,13 @@ const HIGHLIGHT_HEX: Record<Exclude<HighlightColor, 'none'>, string> = {
   purple: '#c084fc',
 };
 
-const DEVICE_MEDIA_ZOOM_KEY = 'yj_device_manga_zoom';
+const DEVICE_MANGA_SCROLL_ZOOM_KEY = 'yj_device_manga_scroll_zoom';
+const DEVICE_MANGA_PAGED_ZOOM_KEY = 'yj_device_manga_paged_zoom';
 
-function readSavedMediaZoom(): number {
+function readSavedMediaZoom(mode: 'scroll' | 'paged'): number {
   try {
-    const raw = localStorage?.getItem(DEVICE_MEDIA_ZOOM_KEY);
+    const key = mode === 'scroll' ? DEVICE_MANGA_SCROLL_ZOOM_KEY : DEVICE_MANGA_PAGED_ZOOM_KEY;
+    const raw = localStorage?.getItem(key);
     if (!raw) return 1;
     const parsed = Number(raw);
     if (!Number.isFinite(parsed)) return 1;
@@ -57,9 +59,10 @@ function readSavedMediaZoom(): number {
   }
 }
 
-function saveMediaZoom(scale: number): void {
+function saveMediaZoom(mode: 'scroll' | 'paged', scale: number): void {
   try {
-    localStorage?.setItem(DEVICE_MEDIA_ZOOM_KEY, scale.toFixed(2));
+    const key = mode === 'scroll' ? DEVICE_MANGA_SCROLL_ZOOM_KEY : DEVICE_MANGA_PAGED_ZOOM_KEY;
+    localStorage?.setItem(key, scale.toFixed(2));
   } catch {
     // ignore storage errors
   }
@@ -101,7 +104,7 @@ export class ReaderView {
   private zoomBarRemoveTimer: ReturnType<typeof setTimeout> | null = null;
   private zoomBarHovered = false;
   private isClosed = false;
-  private loadingOverlayEl: HTMLDivElement | null = null;
+  private lastStageTapAt = 0;
   private spreadModal: MangaSpreadModal | null = null;
   private sheetBackdropEl: HTMLDivElement | null = null;
   private searchStepperEl: HTMLDivElement | null = null;
@@ -204,23 +207,11 @@ export class ReaderView {
       this.updateZoomFab(scale, true);
     });
 
-    this.showLoadingOverlay(`正在打开《${this.book.title}》…`);
-
     try {
       const blob = await getBookBlob(this.book.id);
       if (this.isClosed) return;
-      const file = await loadBookFile(this.book, blob, (loaded, total) => {
-        const mb = (loaded / (1024 * 1024)).toFixed(1);
-        if (total > 0) {
-          const totalMb = (total / (1024 * 1024)).toFixed(1);
-          const pct = Math.min(100, Math.round((loaded / total) * 100));
-          this.updateLoadingOverlay(`正在从手机加载《${this.book.title}》… ${mb} / ${totalMb} MB (${pct}%)`);
-        } else {
-          this.updateLoadingOverlay(`正在从手机加载《${this.book.title}》… ${mb} MB`);
-        }
-      });
+      const file = await loadBookFile(this.book, blob);
       if (this.isClosed) return;
-      this.updateLoadingOverlay(`正在解析书页排版…`);
 
       await this.engine.openFile(file, this.book, this.settings);
       if (this.isClosed) return;
@@ -259,7 +250,7 @@ export class ReaderView {
             : this.currentRelocate.index
         );
       } else if (this.isMediaBook()) {
-        const savedZoom = readSavedMediaZoom();
+        const savedZoom = readSavedMediaZoom('paged');
         if (Math.abs(savedZoom - 1) >= 0.03) {
           this.setMediaZoom(savedZoom, false, false);
         }
@@ -283,10 +274,8 @@ export class ReaderView {
 
       this.qidian.setAnnotations(this.annotations);
       this.updateFixedPageFab();
-      this.hideLoadingOverlay();
     } catch (e) {
       if (this.isClosed) return;
-      this.hideLoadingOverlay();
       this.viewportEl.style.display = '';
       this.viewportEl.innerHTML = `<div style="padding:48px 24px; text-align:center; color:#d4d4d8; display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%; box-sizing:border-box;">
         <div style="font-size:28px; margin-bottom:10px;">⚠️</div>
@@ -300,37 +289,6 @@ export class ReaderView {
       this.viewportEl.querySelector('#yj-err-retry')?.addEventListener('click', () => void this.mount());
       this.viewportEl.querySelector('#yj-err-back')?.addEventListener('click', () => this.close());
     }
-  }
-
-  private showLoadingOverlay(message: string): void {
-    this.hideLoadingOverlay();
-    const el = document.createElement('div');
-    el.style.cssText =
-      'position:absolute; inset:0; z-index:42; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:24px; pointer-events:auto;';
-    el.innerHTML = `
-      <div style="background:rgba(24,24,27,0.88); color:#f4f4f5; padding:16px 20px; border-radius:14px; border:1px solid rgba(255,255,255,0.12); box-shadow:0 8px 28px rgba(0,0,0,0.32); text-align:center; max-width:340px;">
-        <div id="yj-rd-loading-text" style="font-size:14px; font-weight:600; line-height:1.5;">${escapeHtml(message)}</div>
-        <button id="yj-rd-loading-back" type="button" class="yj-small-btn" style="margin-top:12px; color:#f4f4f5; border-color:rgba(255,255,255,0.22); background:rgba(255,255,255,0.08);">返回书架</button>
-      </div>
-    `;
-    el.querySelector('#yj-rd-loading-back')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.close();
-    });
-    this.stageEl.appendChild(el);
-    this.loadingOverlayEl = el;
-  }
-
-  private updateLoadingOverlay(message: string): void {
-    const txt = this.loadingOverlayEl?.querySelector('#yj-rd-loading-text');
-    if (txt) {
-      txt.textContent = message;
-    }
-  }
-
-  private hideLoadingOverlay(): void {
-    this.loadingOverlayEl?.remove();
-    this.loadingOverlayEl = null;
   }
 
   private buildShell(): void {
@@ -387,6 +345,40 @@ export class ReaderView {
 
     // Attach stage touch drag / interactive 3D page-curl & non-curl swipe fallback
     this.bindStageTouchGestures();
+
+    // Margin tap fallback: clicking dark margins or scaled outer areas still toggles HUD
+    let stageTapStart: { x: number; y: number; t: number; pointerId: number } | null = null;
+    this.stageEl.addEventListener('pointerdown', (e: PointerEvent) => {
+      if (!e.isPrimary || e.button !== 0) {
+        stageTapStart = null;
+        return;
+      }
+      const target = e.target as Element | null;
+      if (
+        target &&
+        (target.closest('.yj-zoom-bar, .yj-page-comment-fab, .yj-spread-fab, .yj-search-stepper, .yj-manga-scroll-host, .yj-reader-status-strip, button, input, a'))
+      ) {
+        stageTapStart = null;
+        return;
+      }
+      stageTapStart = { x: e.clientX, y: e.clientY, t: Date.now(), pointerId: e.pointerId };
+    });
+    this.stageEl.addEventListener('pointerup', (e: PointerEvent) => {
+      if (!stageTapStart || e.pointerId !== stageTapStart.pointerId) {
+        stageTapStart = null;
+        return;
+      }
+      const dx = Math.abs(e.clientX - stageTapStart.x);
+      const dy = Math.abs(e.clientY - stageTapStart.y);
+      const dt = Date.now() - stageTapStart.t;
+      stageTapStart = null;
+      if (dx > 8 || dy > 8 || dt > 450) return;
+
+      setTimeout(() => {
+        if (this.isClosed || this.sheetBackdropEl || this.spreadModal) return;
+        this.handleStageTap(e.clientX, e.clientY);
+      }, 60);
+    });
 
     // HUD buttons
     this.topHudEl.querySelector('#yj-rd-back')?.addEventListener('click', () => this.close());
@@ -738,7 +730,7 @@ export class ReaderView {
     }
 
     if (persist) {
-      saveMediaZoom(applied);
+      saveMediaZoom(this.mangaScroll ? 'scroll' : 'paged', applied);
     }
     this.updateZoomFab(applied, showBar);
     const sheetPctEl = document.getElementById('yj-m-zoom-pct');
@@ -999,19 +991,28 @@ export class ReaderView {
   }
 
   private handleStageTap(clientX: number, _clientY: number): void {
+    const now = Date.now();
+    if (now - this.lastStageTapAt < 160) return;
+    this.lastStageTapAt = now;
+
     this.readingTracker.notifyActivity();
     if (
       this.isCurling &&
       !this.activeCurl &&
       this.curlLockedAt > 0 &&
-      Date.now() - this.curlLockedAt > 1500
+      now - this.curlLockedAt > 1500
     ) {
       this.forceResetCurl();
     }
-    if (this.manga.isZoomed() || this.isCurling) return;
+    if (this.isCurling) return;
     if (this.currentSelection) {
       this.engine.clearSelection();
       this.hideSelectionPill();
+      return;
+    }
+
+    if (this.manga.isZoomed()) {
+      this.toggleHud(!this.hudVisible);
       return;
     }
 
@@ -1484,7 +1485,7 @@ export class ReaderView {
     const scrollView = new MangaScrollView();
     this.mangaScroll = scrollView;
 
-    const savedZoom = readSavedMediaZoom();
+    const savedZoom = readSavedMediaZoom('scroll');
     this.manga.resetZoom(false);
     this.manga.attachTouchZoom(this.stageEl, this.mangaScrollHostEl, (scale) => {
       if (Math.abs(scale - 1) > 0.02 || !this.mangaScroll) {
@@ -1511,9 +1512,7 @@ export class ReaderView {
         });
       },
       onTapCenter: () => {
-        if (!this.manga.isZoomed()) {
-          this.toggleHud(!this.hudVisible);
-        }
+        this.toggleHud(!this.hudVisible);
       },
     });
     this.updateZoomFab(scrollView.getZoomScale());
@@ -1536,7 +1535,7 @@ export class ReaderView {
     });
     await this.engine.goTo(savedIndex);
     this.engine.expandView();
-    const savedZoom = readSavedMediaZoom();
+    const savedZoom = readSavedMediaZoom('paged');
     if (this.isMediaBook() && Math.abs(savedZoom - 1) >= 0.03) {
       this.setMediaZoom(savedZoom, false, false);
     } else {
@@ -2672,7 +2671,6 @@ export class ReaderView {
 
   public close(): void {
     this.isClosed = true;
-    this.hideLoadingOverlay();
     this.focusGuardAbort?.abort();
     this.focusGuardAbort = null;
     this.desktopInputAbort?.abort();

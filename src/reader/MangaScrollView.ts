@@ -168,7 +168,7 @@ function buildHtmlScrollCss(bleed: boolean): string {
 }
 
 const SVG_SCROLL_CSS =
-  'html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;' +
+  'html,body,body>div{margin:0!important;padding:0!important;width:100%!important;height:100%!important;' +
   'overflow:hidden!important;background:#0d0d0f!important;}' +
   'svg{width:100%!important;height:100%!important;display:block!important;}';
 

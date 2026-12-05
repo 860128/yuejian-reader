@@ -801,7 +801,7 @@ export class FoliateEngine {
       renderer.setAttribute('gap', this.#mangaBleed ? '0%' : '6%');
       renderer.setAttribute(
         'max-inline-size',
-        this.#mangaBleed ? (settings.flow === 'scrolled' ? '760px' : '100%') : '720px'
+        this.#mangaBleed ? (settings.flow === 'scrolled' ? '760px' : '1600px') : '720px'
       );
       renderer.setAttribute('max-column-count', '1');
       if (settings.flow === 'paginated' && settings.pageTurnMode === 'slide') {
