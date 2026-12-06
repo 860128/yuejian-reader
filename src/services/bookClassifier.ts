@@ -134,7 +134,11 @@ const CATEGORY_RULES: CategoryRule[] = [
       '清朝',
       '三国',
       '二战',
-      '人物',
+      '一战',
+      '战时手记',
+      '人物传记',
+      '人物传',
+      '名人传',
       '回忆录',
       '自传',
       '评传',
@@ -296,10 +300,94 @@ const CATEGORY_RULES: CategoryRule[] = [
       '诗歌',
       '戏剧',
       '短篇集',
+      '短篇合集',
+      '短篇',
+      '合集',
+      '选集',
+      '文集',
+      '剧本',
+      '话剧',
+      '推销员',
+      '阿瑟·米勒',
+      '杰克·伦敦',
+      '柏井寿',
+      '食堂',
     ],
     asciiKeywords: ['literature', 'fiction', 'novel', 'poetry', 'poems', 'essay', 'essays', 'classic', 'stories'],
   },
 ];
+
+const INVALID_AUTHOR_TOKENS = new Set([
+  'python-docx',
+  'calibre',
+  'microsoft word',
+  'wps',
+  'adobe',
+  'pdf 文档',
+  '本地导入',
+  '本地文本',
+  'unknown',
+  '未知',
+  '未知作者',
+  'admin',
+  'administrator',
+  'user',
+  'lenovo',
+  'kindle',
+]);
+
+const NON_AUTHOR_PAREN_TAGS = /^(完|全本|全集|精校|精排|高清|插图|扫描|文字|mobi|epub|pdf|txt|cbz|azw3|z-lib.*|1lib.*)$/i;
+
+/** Clean Z-Library/domain noise from book filenames and extract trailing parenthesized author if any. */
+export function cleanBookFileName(rawName: string): { title: string; authorFromFile?: string } {
+  let stem = rawName.replace(/\.[^/.]+$/, '').trim();
+  // Strip Z-Library / Anna's Archive / mirror domain suffixes (both complete and truncated)
+  stem = stem
+    .replace(/\s*[(\[（【][^)\]）】]*(?:z-lib|zlibrary|z-library|1lib|b-ok|annas-archive)[^)\]）】]*[)\]）】]/gi, '')
+    .replace(/\s*[(\[（【][^)\]）】]*(?:z-lib|zlibrary|z-library|1lib|b-ok|annas-archive).*$/gi, '')
+    .replace(/\s*(?:z-library\.sk|1lib\.sk|z-lib\.sk|z-lib\.org).*$/i, '')
+    .replace(/\s*[(\[（【][^)\]）】]*$/u, '')
+    .trim();
+
+  let authorFromFile: string | undefined;
+  // Strip trailing status tags like [完] or （完） first, then inspect author parentheses
+  const work = stem.replace(/\s*[(\[（【]\s*(?:完|全本|全集|精校版?)\s*[)\]）】]\s*$/u, '').trim();
+  const parenMatch = /^(.*?)\s*[（(]([^（）()]{2,28})[)）]\s*$/.exec(work);
+  if (parenMatch) {
+    const baseTitle = parenMatch[1].trim();
+    const candidate = parenMatch[2].trim();
+    if (baseTitle.length > 0 && candidate.length > 0 && !NON_AUTHOR_PAREN_TAGS.test(candidate)) {
+      stem = baseTitle;
+      authorFromFile = candidate;
+    }
+  }
+
+  return {
+    title: stem || rawName.replace(/\.[^/.]+$/, '').trim() || '未命名书籍',
+    authorFromFile,
+  };
+}
+
+/** Replace generator tool names or placeholders (python-docx, PDF 文档, etc.) with real author or 未知作者. */
+export function sanitizeAuthor(rawAuthor: string | undefined, fallbackAuthorFromFile?: string): string {
+  const cleaned = (rawAuthor || '').trim();
+  const lower = cleaned.toLowerCase();
+  const isInvalid =
+    !cleaned ||
+    INVALID_AUTHOR_TOKENS.has(lower) ||
+    lower.includes('python-docx') ||
+    lower.includes('calibre') ||
+    lower.startsWith('microsoft ');
+
+  if (!isInvalid) {
+    return cleaned;
+  }
+  const fb = (fallbackAuthorFromFile || '').trim();
+  if (fb && !INVALID_AUTHOR_TOKENS.has(fb.toLowerCase())) {
+    return fb;
+  }
+  return '未知作者';
+}
 
 function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -358,14 +446,27 @@ export function classifyBook(info: {
     return '漫画绘本';
   }
 
-  const corpus = [info.title, info.author, info.publisher, info.subject, info.description]
+  const primaryCorpus = [info.title, info.author, info.subject]
     .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
     .join(' ')
     .toLowerCase();
 
-  if (corpus) {
+  if (primaryCorpus) {
     for (const rule of CATEGORY_RULES) {
-      if (matchesRule(corpus, rule)) {
+      if (matchesRule(primaryCorpus, rule)) {
+        return rule.category;
+      }
+    }
+  }
+
+  const secondaryCorpus = [info.publisher, info.description]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .join(' ')
+    .toLowerCase();
+
+  if (secondaryCorpus) {
+    for (const rule of CATEGORY_RULES) {
+      if (matchesRule(secondaryCorpus, rule)) {
         return rule.category;
       }
     }

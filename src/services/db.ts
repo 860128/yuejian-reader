@@ -8,7 +8,14 @@ import {
   ReadingDailyLog,
   UserProfile,
 } from '../types/models';
-import { classifyBook, estimateWordCount, isLikelyMangaVolume, isMangaBook } from './bookClassifier';
+import {
+  classifyBook,
+  cleanBookFileName,
+  estimateWordCount,
+  isLikelyMangaVolume,
+  isMangaBook,
+  sanitizeAuthor,
+} from './bookClassifier';
 
 const DB_NAME = 'yuejian_db_v1';
 const DB_VERSION = 2;
@@ -682,9 +689,75 @@ export async function saveAchievementState(state: AchievementState): Promise<voi
   });
 }
 
+async function deduplicateActiveBooks(books: BookRecord[]): Promise<BookRecord[]> {
+  const active = books.filter((b) => !b.isRemoved);
+  const groups = new Map<string, BookRecord[]>();
+  for (const b of active) {
+    if (!b.fileSize || b.fileSize <= 0) continue;
+    const normTitle = cleanBookFileName(b.title || b.fileName || '').title.toLowerCase();
+    if (!normTitle) continue;
+    const key = `${b.format}::${b.fileSize}::${normTitle}`;
+    const list = groups.get(key);
+    if (list) list.push(b);
+    else groups.set(key, [b]);
+  }
+
+  const dupPairs: Array<{ dupId: string; keepId: string }> = [];
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    // Prefer entry with contentHash, higher readingSeconds/progress, or earlier addedAt
+    group.sort((a, b) => {
+      const scoreA = (a.contentHash ? 1000 : 0) + (a.notesCount || 0) * 10 + (a.progress || 0);
+      const scoreB = (b.contentHash ? 1000 : 0) + (b.notesCount || 0) * 10 + (b.progress || 0);
+      if (Math.abs(scoreB - scoreA) > 0.01) return scoreB - scoreA;
+      return (a.addedAt || 0) - (b.addedAt || 0);
+    });
+    let survivor = group[0];
+    for (let i = 1; i < group.length; i++) {
+      const dup = group[i];
+      survivor = mergeBookPair(survivor, dup);
+      dupPairs.push({ dupId: dup.id, keepId: survivor.id });
+    }
+    await saveBook(survivor);
+  }
+
+  if (dupPairs.length > 0) {
+    const db = await openDb();
+    const [allAnns, allLogs] = await Promise.all([getAllAnnotations(), getAllReadingLogs()]);
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(['books', 'annotations', 'readingLogs'], 'readwrite');
+      tx.onerror = () => reject(tx.error);
+      tx.oncomplete = () => resolve();
+
+      const dupToKeep = new Map(dupPairs.map((p) => [p.dupId, p.keepId]));
+      const annStore = tx.objectStore('annotations');
+      for (const ann of allAnns) {
+        const keepId = dupToKeep.get(ann.bookId);
+        if (keepId) {
+          annStore.put({ ...ann, bookId: keepId });
+        }
+      }
+      const logStore = tx.objectStore('readingLogs');
+      for (const log of allLogs) {
+        const keepId = dupToKeep.get(log.bookId);
+        if (keepId) {
+          logStore.delete(log.id);
+          logStore.put({ ...log, id: `${log.dateKey}__${keepId}`, bookId: keepId });
+        }
+      }
+      const bookStore = tx.objectStore('books');
+      for (const { dupId } of dupPairs) {
+        bookStore.delete(dupId);
+      }
+    });
+    return getAllBooks({ includeRemoved: true });
+  }
+  return books;
+}
+
 // V1 -> V2 Metadata Backfill
 export async function backfillBooksV2Metadata(): Promise<void> {
-  const books = await getAllBooks({ includeRemoved: true });
+  const books = await deduplicateActiveBooks(await getAllBooks({ includeRemoved: true }));
   for (const book of books) {
     const detectedManga =
       isMangaBook(book) ||
@@ -694,7 +767,25 @@ export async function backfillBooksV2Metadata(): Promise<void> {
         format: book.format,
         fileSize: book.fileSize,
       });
-    const needsCategory = !book.category || book.category === '其他';
+
+    const parsedFile = cleanBookFileName(book.fileName || book.title || '');
+    const cleanedAuthor = sanitizeAuthor(book.author, parsedFile.authorFromFile);
+    const needsAuthorClean = cleanedAuthor !== book.author;
+
+    const recomputedCategory = classifyBook({
+      title: book.title,
+      author: cleanedAuthor,
+      publisher: book.publisher,
+      format: book.format,
+      isMangaMode: book.isMangaMode,
+      fileName: book.fileName,
+      fileSize: book.fileSize,
+    });
+
+    const needsCategory =
+      !book.category ||
+      book.category === '其他' ||
+      (book.category === '历史传记' && recomputedCategory === '文学小说');
     const needsWordCount = typeof book.wordCount !== 'number';
     const needsReadingSeconds = typeof book.readingSeconds !== 'number';
     const needsIsFinished = typeof book.isFinished !== 'boolean';
@@ -703,6 +794,15 @@ export async function backfillBooksV2Metadata(): Promise<void> {
     const needsMangaRepair =
       detectedManga &&
       ((book.wordCount ?? 0) > 0 || !book.isMangaMode || book.category !== '漫画绘本');
+    const prog = book.progress ?? 0;
+    const nextIsFinished = needsIsFinished
+      ? prog >= 0.985
+      : book.isFinished || prog >= 0.985;
+    const nextFinishedAt = nextIsFinished
+      ? book.finishedAt ?? book.lastReadAt ?? Date.now()
+      : undefined;
+    const needsFinishNormalize =
+      nextIsFinished !== book.isFinished || nextFinishedAt !== book.finishedAt;
 
     if (
       !needsCategory &&
@@ -710,7 +810,9 @@ export async function backfillBooksV2Metadata(): Promise<void> {
       !needsReadingSeconds &&
       !needsIsFinished &&
       !needsSamplePublisher &&
-      !needsMangaRepair
+      !needsMangaRepair &&
+      !needsAuthorClean &&
+      !needsFinishNormalize
     ) {
       continue;
     }
@@ -718,15 +820,7 @@ export async function backfillBooksV2Metadata(): Promise<void> {
     const nextCategory = detectedManga
       ? '漫画绘本'
       : needsCategory
-        ? classifyBook({
-            title: book.title,
-            author: book.author,
-            publisher: book.publisher,
-            format: book.format,
-            isMangaMode: book.isMangaMode,
-            fileName: book.fileName,
-            fileSize: book.fileSize,
-          })
+        ? recomputedCategory
         : book.category;
 
     const nextShelfIds = detectedManga
@@ -735,6 +829,7 @@ export async function backfillBooksV2Metadata(): Promise<void> {
 
     const updated: BookRecord = {
       ...book,
+      author: cleanedAuthor,
       isMangaMode: detectedManga ? true : book.isMangaMode,
       shelfIds: nextShelfIds,
       publisher: needsSamplePublisher
@@ -754,7 +849,8 @@ export async function backfillBooksV2Metadata(): Promise<void> {
             })
           : book.wordCount,
       readingSeconds: needsReadingSeconds ? 0 : book.readingSeconds,
-      isFinished: needsIsFinished ? false : book.isFinished,
+      isFinished: nextIsFinished,
+      finishedAt: nextFinishedAt,
     };
 
     await saveBook(updated);
@@ -1133,10 +1229,14 @@ export async function exportLanSyncStateJson(): Promise<string> {
     getAchievementState(),
   ]);
 
+  // Strip embedded base64 covers from sync state so polling stays tiny & fast;
+  // covers are served independently via cached GET /api/sync/covers (ETag).
+  const slimBooks = books.map(({ coverDataUrl: _omit, ...rest }) => rest);
+
   return JSON.stringify({
     version: 2,
     exportedAt: Date.now(),
-    books,
+    books: slimBooks,
     shelves,
     annotations,
     deletedAnnotationIds: getDeletedAnnotationIds(),
@@ -1144,6 +1244,62 @@ export async function exportLanSyncStateJson(): Promise<string> {
     profile,
     achievements,
   });
+}
+
+export async function exportLanSyncCoversJson(): Promise<{ json: string; signature: string }> {
+  const books = await getAllBooks({ includeRemoved: true });
+  const coverMap: Record<string, string> = {};
+  const sigParts: string[] = [];
+
+  for (const b of books) {
+    if (b.isRemoved || !b.coverDataUrl) continue;
+    coverMap[b.id] = b.coverDataUrl;
+    sigParts.push(`${b.id}:${b.coverDataUrl.length}`);
+  }
+  sigParts.sort();
+  return {
+    json: JSON.stringify(coverMap),
+    signature: sigParts.join('|'),
+  };
+}
+
+export async function applyLanSyncCoversJson(jsonStr: string): Promise<number> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonStr);
+  } catch {
+    return 0;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 0;
+  const coverMap = parsed as Record<string, unknown>;
+
+  const localBooks = await getAllBooks({ includeRemoved: true });
+  const toUpdate: BookRecord[] = [];
+  for (const b of localBooks) {
+    if (b.isRemoved) continue;
+    const raw = coverMap[b.id];
+    if (typeof raw === 'string' && raw.length > 0 && raw !== b.coverDataUrl) {
+      toUpdate.push({ ...b, coverDataUrl: raw });
+    }
+  }
+  if (toUpdate.length === 0) return 0;
+
+  suppressMutateNotify = true;
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('books', 'readwrite');
+      tx.onerror = () => reject(tx.error);
+      tx.oncomplete = () => resolve();
+      const store = tx.objectStore('books');
+      for (const b of toUpdate) {
+        store.put(b);
+      }
+    });
+    return toUpdate.length;
+  } finally {
+    suppressMutateNotify = false;
+  }
 }
 
 export async function mergeLanSyncStateJson(

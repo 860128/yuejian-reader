@@ -39,6 +39,7 @@ class YueJianNativePlugin : Plugin() {
         private const val PENDING_MANIFEST_FILE = "pending_uploads.json"
         private const val LAN_SYNC_STATE_FILE = "lan_sync_state.json"
         private const val LAN_SYNC_INCOMING_FILE = "lan_sync_incoming.json"
+        private const val LAN_SYNC_COVERS_FILE = "lan_sync_covers.json"
         private const val WAKE_LOCK_TIMEOUT_MS = 4 * 60 * 60 * 1000L // 4 hours max safety cap
     }
 
@@ -79,11 +80,13 @@ class YueJianNativePlugin : Plugin() {
                 val booksDir = getBooksDir()
                 val syncStateFile = File(context.filesDir, LAN_SYNC_STATE_FILE)
                 val syncIncomingFile = File(context.filesDir, LAN_SYNC_INCOMING_FILE)
+                val syncCoversFile = File(context.filesDir, LAN_SYNC_COVERS_FILE)
                 val server = WifiTransferServer(
                     context,
                     booksDir,
                     syncStateFile,
                     syncIncomingFile,
+                    syncCoversFile,
                     {
                         val ev = JSObject().apply {
                             put("pushedAt", System.currentTimeMillis())
@@ -343,6 +346,39 @@ class YueJianNativePlugin : Plugin() {
         } catch (e: Exception) {
             Log.e(TAG, "Failed to update LAN sync state", e)
             call.reject("Failed to write LAN sync state: ${e.message}", e)
+        }
+    }
+
+    @PluginMethod
+    fun updateLanSyncCovers(call: PluginCall) {
+        val coversJson = call.getString("coversJson")
+        if (coversJson.isNullOrEmpty()) {
+            call.reject("Missing coversJson")
+            return
+        }
+
+        try {
+            val bytes = coversJson.toByteArray(Charsets.UTF_8)
+            synchronized(syncFileLock) {
+                val target = File(context.filesDir, LAN_SYNC_COVERS_FILE)
+                val tmp = File(context.filesDir, ".tmp_${LAN_SYNC_COVERS_FILE}_${UUID.randomUUID()}")
+                FileOutputStream(tmp).use { fos ->
+                    fos.write(bytes)
+                    fos.flush()
+                }
+                if (!tmp.renameTo(target)) {
+                    tmp.inputStream().use { src ->
+                        FileOutputStream(target).use { dst ->
+                            src.copyTo(dst, COPY_BUFFER_SIZE)
+                        }
+                    }
+                    tmp.delete()
+                }
+            }
+            call.resolve(JSObject().apply { put("ok", true) })
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to update LAN sync covers", e)
+            call.reject("Failed to write LAN sync covers: ${e.message}", e)
         }
     }
 

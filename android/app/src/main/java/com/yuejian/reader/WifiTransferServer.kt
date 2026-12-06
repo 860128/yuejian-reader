@@ -11,6 +11,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -33,6 +34,7 @@ class WifiTransferServer(
     private val booksDir: File,
     private val syncStateFile: File,
     private val syncIncomingFile: File,
+    private val syncCoversFile: File,
     private val onSyncStatePushed: () -> Unit,
     private val onFileUploaded: (file: File, originalName: String, fileSize: Long) -> Unit
 ) {
@@ -261,10 +263,18 @@ class WifiTransferServer(
             when {
                 method == "GET" && (path == "/" || path == "/index.html") -> servePublicAsset(output, "index.html")
                 method == "GET" && (path == "/upload" || path == "/portal" || path == "/upload.html") -> servePortalHtml(output)
-                method == "GET" && path == "/api/ping" -> sendJson(output, 200, "OK", """{"ok":true,"app":"YueJian","mode":"lan-host","version":"2.1.0"}""")
+                method == "GET" && path == "/api/ping" -> {
+                    val ver = try {
+                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.2.5"
+                    } catch (_: Exception) {
+                        "2.2.5"
+                    }
+                    sendJson(output, 200, "OK", """{"ok":true,"app":"YueJian","mode":"lan-host","version":"${jsonEscape(ver)}"}""")
+                }
                 method == "GET" && path == "/api/books" -> serveBooksList(output)
-                method == "GET" && path == "/api/book-file" -> serveBookFile(output, query)
+                method == "GET" && path == "/api/book-file" -> serveBookFile(output, query, headers)
                 method == "GET" && path == "/api/sync/state" -> serveSyncState(output)
+                method == "GET" && path == "/api/sync/covers" -> serveSyncCovers(output, headers)
                 method == "POST" && path == "/api/sync/push" -> handleSyncPush(input, output, headers)
                 method == "POST" && path == "/api/upload" -> handleUpload(input, output, query, headers)
                 method == "GET" -> servePublicAsset(output, path.removePrefix("/"))
@@ -369,7 +379,36 @@ class WifiTransferServer(
         }
     }
 
-    private fun serveBookFile(output: OutputStream, query: String) {
+    private fun parseByteRange(rangeHeader: String?, totalLength: Long): Pair<Long, Long>? {
+        if (rangeHeader.isNullOrBlank() || totalLength <= 0L) return null
+        val raw = rangeHeader.trim()
+        if (!raw.startsWith("bytes=", ignoreCase = true)) return null
+        val spec = raw.substring(6).substringBefore(',').trim()
+        val dash = spec.indexOf('-')
+        if (dash < 0) return null
+        val startPart = spec.substring(0, dash).trim()
+        val endPart = spec.substring(dash + 1).trim()
+
+        return if (startPart.isEmpty()) {
+            val suffix = endPart.toLongOrNull() ?: return null
+            if (suffix <= 0L) return null
+            val start = (totalLength - suffix).coerceAtLeast(0L)
+            start to (totalLength - 1L)
+        } else {
+            val start = startPart.toLongOrNull() ?: return null
+            if (start < 0L || start >= totalLength) return null
+            val end = if (endPart.isEmpty()) {
+                totalLength - 1L
+            } else {
+                val parsedEnd = endPart.toLongOrNull() ?: return null
+                parsedEnd.coerceAtMost(totalLength - 1L)
+            }
+            if (end < start) return null
+            start to end
+        }
+    }
+
+    private fun serveBookFile(output: OutputStream, query: String, headers: Map<String, String>) {
         val requestedPath = extractQueryParam(query, "path")
         val requestedName = extractQueryParam(query, "name")
         if (requestedPath.isNullOrBlank() && requestedName.isNullOrBlank()) {
@@ -400,11 +439,57 @@ class WifiTransferServer(
             }
 
             val length = targetFile.length()
+            val contentType = guessContentType(targetFile.name)
+            val rangeHeader = headers["range"]
+            if (!rangeHeader.isNullOrBlank()) {
+                val range = parseByteRange(rangeHeader, length)
+                if (range == null) {
+                    val errHeader = buildString {
+                        append("HTTP/1.1 416 Range Not Satisfiable\r\n")
+                        append("Content-Range: bytes */").append(length).append("\r\n")
+                        append("Accept-Ranges: bytes\r\n")
+                        append("Content-Length: 0\r\n")
+                        append("Connection: close\r\n\r\n")
+                    }
+                    output.write(errHeader.toByteArray(StandardCharsets.US_ASCII))
+                    output.flush()
+                    return
+                }
+
+                val (start, end) = range
+                val rangeLen = end - start + 1L
+                val header = buildString {
+                    append("HTTP/1.1 206 Partial Content\r\n")
+                    append("Content-Type: ").append(contentType).append("\r\n")
+                    append("Accept-Ranges: bytes\r\n")
+                    append("Content-Range: bytes ").append(start).append('-').append(end).append('/').append(length).append("\r\n")
+                    append("Content-Length: ").append(rangeLen).append("\r\n")
+                    append("Cache-Control: private, max-age=300\r\n")
+                    append("Connection: close\r\n\r\n")
+                }
+                output.write(header.toByteArray(StandardCharsets.US_ASCII))
+
+                val buffer = ByteArray(STREAM_BUFFER_SIZE)
+                var remaining = rangeLen
+                RandomAccessFile(targetFile, "r").use { raf ->
+                    raf.seek(start)
+                    while (remaining > 0L) {
+                        val toRead = remaining.coerceAtMost(buffer.size.toLong()).toInt()
+                        val read = raf.read(buffer, 0, toRead)
+                        if (read == -1) break
+                        output.write(buffer, 0, read)
+                        remaining -= read
+                    }
+                }
+                output.flush()
+                return
+            }
+
             val header = buildString {
                 append("HTTP/1.1 200 OK\r\n")
-                append("Content-Type: ").append(guessContentType(targetFile.name)).append("\r\n")
+                append("Content-Type: ").append(contentType).append("\r\n")
+                append("Accept-Ranges: bytes\r\n")
                 append("Content-Length: ").append(length).append("\r\n")
-                append("Access-Control-Allow-Origin: *\r\n")
                 append("Cache-Control: private, max-age=300\r\n")
                 append("Connection: close\r\n\r\n")
             }
@@ -443,13 +528,53 @@ class WifiTransferServer(
         sendResponse(output, 200, "OK", "application/json; charset=utf-8", bytes)
     }
 
+    private fun serveSyncCovers(output: OutputStream, headers: Map<String, String>) {
+        val (bytes, mtime) = synchronized(syncLock) {
+            if (syncCoversFile.exists() && syncCoversFile.isFile) {
+                try {
+                    syncCoversFile.readBytes() to syncCoversFile.lastModified()
+                } catch (_: IOException) {
+                    null to 0L
+                }
+            } else {
+                null to 0L
+            }
+        }
+        val payload = if (bytes == null || bytes.isEmpty()) "{}".toByteArray(StandardCharsets.UTF_8) else bytes
+        val etag = "W/\"${payload.size}-$mtime\""
+        val ifNoneMatch = headers["if-none-match"]?.trim()
+        if (ifNoneMatch != null && ifNoneMatch == etag) {
+            val header = buildString {
+                append("HTTP/1.1 304 Not Modified\r\n")
+                append("ETag: ").append(etag).append("\r\n")
+                append("Cache-Control: private, max-age=600\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            output.write(header.toByteArray(StandardCharsets.US_ASCII))
+            output.flush()
+            return
+        }
+
+        val header = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: application/json; charset=utf-8\r\n")
+            append("Content-Length: ").append(payload.size).append("\r\n")
+            append("ETag: ").append(etag).append("\r\n")
+            append("Cache-Control: private, max-age=600\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(header.toByteArray(StandardCharsets.US_ASCII))
+        output.write(payload)
+        output.flush()
+    }
+
     private fun handleSyncPush(
         input: BufferedInputStream,
         output: OutputStream,
         headers: Map<String, String>
     ) {
         val contentLength = headers["content-length"]?.toLongOrNull()
-        if (contentLength == null || contentLength < 2L || contentLength > MAX_SYNC_BODY_BYTES) {
+        if (contentLength == null || contentLength < 10L || contentLength > MAX_SYNC_BODY_BYTES) {
             sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Invalid sync payload size"}""")
             return
         }
@@ -470,8 +595,14 @@ class WifiTransferServer(
         }
 
         val jsonText = String(bodyBytes, StandardCharsets.UTF_8).trim()
-        if (!jsonText.startsWith("{")) {
-            sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Sync payload must be a JSON object"}""")
+        val validSchema = try {
+            val parsed = org.json.JSONObject(jsonText)
+            parsed.has("version") && parsed.optJSONArray("books") != null
+        } catch (_: Exception) {
+            false
+        }
+        if (!validSchema) {
+            sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Invalid sync snapshot schema"}""")
             return
         }
 
@@ -637,6 +768,24 @@ class WifiTransferServer(
         return if (base.isEmpty()) "book_${System.currentTimeMillis()}.bin" else base
     }
 
+    private fun truncateUtf8Stem(stem: String, maxBytes: Int): String {
+        val bytes = stem.toByteArray(StandardCharsets.UTF_8)
+        if (bytes.size <= maxBytes) return stem
+        var out = StringBuilder()
+        var used = 0
+        var i = 0
+        while (i < stem.length) {
+            val cp = stem.codePointAt(i)
+            val charStr = String(Character.toChars(cp))
+            val len = charStr.toByteArray(StandardCharsets.UTF_8).size
+            if (used + len > maxBytes) break
+            out.append(charStr)
+            used += len
+            i += Character.charCount(cp)
+        }
+        return out.toString().trim().ifEmpty { "book" }
+    }
+
     private fun sanitizeFilenameKeepExt(name: String): String {
         val cleaned = name
             .replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1F]"), "_")
@@ -649,21 +798,18 @@ class WifiTransferServer(
 
         val lastDot = cleaned.lastIndexOf('.')
         if (lastDot > 0 && lastDot < cleaned.length - 1 && cleaned.length - lastDot <= 16) {
-            val stem = cleaned.substring(0, lastDot).trim().take(90).ifEmpty { "book" }
+            val rawStem = cleaned.substring(0, lastDot).trim().ifEmpty { "book" }
             val ext = cleaned.substring(lastDot)
+            val stem = truncateUtf8Stem(rawStem, 160)
             return "$stem$ext"
         }
 
-        return cleaned.take(100)
+        return truncateUtf8Stem(cleaned, 176)
     }
 
     private fun sendCorsPreflight(output: OutputStream) {
         val headers = buildString {
             append("HTTP/1.1 204 No Content\r\n")
-            append("Access-Control-Allow-Origin: *\r\n")
-            append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
-            append("Access-Control-Allow-Headers: Content-Type, Content-Length, X-Requested-With\r\n")
-            append("Access-Control-Max-Age: 86400\r\n")
             append("Connection: close\r\n\r\n")
         }
         output.write(headers.toByteArray(StandardCharsets.US_ASCII))
@@ -686,7 +832,6 @@ class WifiTransferServer(
             append("HTTP/1.1 ").append(statusCode).append(' ').append(statusText).append("\r\n")
             append("Content-Type: ").append(contentType).append("\r\n")
             append("Content-Length: ").append(body.size).append("\r\n")
-            append("Access-Control-Allow-Origin: *\r\n")
             append("Cache-Control: ").append(cacheControl).append("\r\n")
             append("Connection: close\r\n\r\n")
         }

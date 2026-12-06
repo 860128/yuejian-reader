@@ -18,6 +18,7 @@ export interface YueJianNativeInterface {
   acknowledgeUpload(options: { nativePath: string }): Promise<void>;
   setSuppressSelectionMenu(options: { suppressed: boolean }): Promise<{ suppressed: boolean }>;
   updateLanSyncState(options: { stateJson: string }): Promise<{ ok: boolean }>;
+  updateLanSyncCovers(options: { coversJson: string }): Promise<{ ok: boolean }>;
   consumePendingLanSync(): Promise<{ hasPending: boolean; stateJson?: string }>;
   isIgnoringBatteryOptimizations(): Promise<{ ignoring: boolean }>;
   openBatteryOptimizationSettings(): Promise<{ opened: boolean }>;
@@ -299,6 +300,13 @@ export async function updateLanSyncState(options: { stateJson: string }): Promis
     return { ok: false };
   }
   return YueJianNative.updateLanSyncState(options);
+}
+
+export async function updateLanSyncCovers(options: { coversJson: string }): Promise<{ ok: boolean }> {
+  if (!isNativeAndroid()) {
+    return { ok: false };
+  }
+  return YueJianNative.updateLanSyncCovers(options);
 }
 
 export async function consumePendingLanSync(): Promise<{ hasPending: boolean; stateJson?: string }> {

@@ -1,18 +1,26 @@
-import { exportLanSyncStateJson, mergeLanSyncStateJson } from './db';
+import {
+  applyLanSyncCoversJson,
+  exportLanSyncCoversJson,
+  exportLanSyncStateJson,
+  mergeLanSyncStateJson,
+} from './db';
 import {
   consumePendingLanSync,
   isNativeAndroid,
   setLanHostClientFlag,
+  updateLanSyncCovers,
   updateLanSyncState,
 } from './nativeBridge';
 
 const WAS_LAN_CLIENT_KEY = 'yj_was_lan_client';
+const COVERS_ETAG_KEY = 'yj_lan_covers_etag';
 
 let lanClientActive = false;
 let lanConnected = false;
 let hasPendingPcPush = false;
 let lanLastSyncedAt = 0;
 let pushChain: Promise<boolean> = Promise.resolve(true);
+let lastPushedCoversSig = '';
 
 const statusListeners = new Set<() => void>();
 
@@ -130,6 +138,7 @@ export async function pullStateFromPhone(): Promise<boolean> {
     }
     const text = await res.text();
     await mergeLanSyncStateJson(text);
+    await pullCoversFromPhoneIfNeeded();
     lanConnected = true;
     lanLastSyncedAt = Date.now();
     notifyStatusListeners();
@@ -222,11 +231,43 @@ export async function uploadFileToPhone(
   };
 }
 
+async function pullCoversFromPhoneIfNeeded(): Promise<void> {
+  if (!lanClientActive) return;
+  try {
+    const prevEtag = typeof localStorage !== 'undefined' ? localStorage.getItem(COVERS_ETAG_KEY) || '' : '';
+    const headers: Record<string, string> = {};
+    if (prevEtag) {
+      headers['If-None-Match'] = prevEtag;
+    }
+    const res = await fetchWithTimeout('/api/sync/covers', { method: 'GET', headers, cache: 'no-store' }, 8000);
+    if (res.status === 304 || !res.ok) return;
+    const etag = res.headers.get('ETag') || '';
+    const text = await res.text();
+    await applyLanSyncCoversJson(text);
+    if (etag && typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(COVERS_ETAG_KEY, etag);
+      } catch {
+        // ignore storage error
+      }
+    }
+  } catch {
+    // non-fatal cover cache fetch failure
+  }
+}
+
 export async function syncPhoneSnapshotToNative(): Promise<void> {
   if (!isNativeAndroid()) return;
   try {
-    const stateJson = await exportLanSyncStateJson();
+    const [stateJson, covers] = await Promise.all([
+      exportLanSyncStateJson(),
+      exportLanSyncCoversJson(),
+    ]);
     await updateLanSyncState({ stateJson });
+    if (covers.signature !== lastPushedCoversSig) {
+      await updateLanSyncCovers({ coversJson: covers.json });
+      lastPushedCoversSig = covers.signature;
+    }
   } catch (e) {
     console.warn('syncPhoneSnapshotToNative failed:', e);
   }

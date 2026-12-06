@@ -51,7 +51,7 @@ export async function seedSampleBooksIfNeeded(): Promise<void> {
   <navMap>
     <navPoint id="np1" playOrder="1"><navLabel><text>第一章：为什么做「阅见」</text></navLabel><content src="chapter1.xhtml"/></navPoint>
     <navPoint id="np2" playOrder="2"><navLabel><text>第二章：局域网 WiFi 传书</text></navLabel><content src="chapter2.xhtml"/></navPoint>
-    <navPoint id="np3" playOrder="3"><navLabel><text>第三章：微信读书划线与起点段评体验</text></navLabel><content src="chapter3.xhtml"/></navPoint>
+    <navPoint id="np3" playOrder="3"><navLabel><text>第三章：高亮划线与「本章说」段评体验</text></navLabel><content src="chapter3.xhtml"/></navPoint>
   </navMap>
 </ncx>`;
     guideZip.file('OEBPS/toc.ncx', guideNcx);
@@ -61,7 +61,7 @@ export async function seedSampleBooksIfNeeded(): Promise<void> {
 <head><title>第一章：为什么做「阅见」</title></head>
 <body>
   <h2>第一章：为什么做「阅见」——突破 500 本书架上限</h2>
-  <p id="p1">欢迎使用「阅见 (YueJian)」离线版微信读书 Android 客户端。在日常阅读中，许多喜欢在 Z-Lib 收藏电子书的书友，常常苦恼于主流阅读软件的 500 本书架容量限制，以及繁琐的传书步骤。</p>
+  <p id="p1">欢迎使用「阅见 (YueJian)」离线私人书房 Android 客户端。在日常阅读中，许多喜欢收藏电子书的书友，常常苦恼于在线阅读软件的 500 本书架容量限制，以及繁琐的传书步骤。</p>
   <p id="p2">「阅见」采用完全本地化、隐私至上的 IndexedDB 与原生文件存储架构，不设任何书架上限，支持数千本藏书流畅分组管理，让每一位热爱阅读的朋友重新掌控自己的私人数字图书馆。</p>
 </body>
 </html>`;
@@ -73,17 +73,17 @@ export async function seedSampleBooksIfNeeded(): Promise<void> {
 <body>
   <h2>第二章：局域网 WiFi 传书与全格式支持</h2>
   <p>「阅见」内置了极速局域网 WiFi 传书服务器。只需在书架点击「WiFi 传书」，手机端便会开启本地 Web 传输通道，并生成局域网访问地址与二维码。</p>
-  <p>在电脑浏览器中打开手机显示的网址，即可一次性拖拽几十甚至上百本 EPUB、PDF、MOBI、AZW3、CBZ、TXT 电子书，流式直存手机本地存储，不占微信存储、无需数据线。</p>
+  <p>在电脑浏览器中打开手机显示的网址，即可一次性拖拽几十甚至上百本 EPUB、PDF、MOBI、AZW3、CBZ、TXT 电子书，流式直存手机本地存储，无需联网、无需数据线。</p>
 </body>
 </html>`;
     guideZip.file('OEBPS/chapter2.xhtml', ch2);
 
     const ch3 = `<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml">
-<head><title>第三章：微信读书划线与起点段评体验</title></head>
+<head><title>第三章：高亮划线与「本章说」段评体验</title></head>
 <body>
-  <h2>第三章：微信读书划线与起点「本章说」段评体验</h2>
-  <p id="p3_1">沉浸式阅读不仅需要精美的排版，更离不开随手记录的灵感与批注。「阅见」复刻了微信读书的高亮划线与多色笔记，并独创起点「本章说」式段尾评论气泡。</p>
+  <h2>第三章：高亮划线与「本章说」段评体验</h2>
+  <p id="p3_1">沉浸式阅读不仅需要精美的排版，更离不开随手记录的灵感与批注。「阅见」支持多色高亮划线、波浪线笔记以及「本章说」式段尾评论气泡。</p>
   <p id="p3_2">长按选中文字即可划线或写想法；有批注的段落末尾会自动显示人数气泡，点击即可展开楼层式评论抽屉并继续追评。所有笔记均可在「笔记」中心统一检索与导出 Markdown。</p>
 </body>
 </html>`;
@@ -143,8 +143,8 @@ export async function seedSampleBooksIfNeeded(): Promise<void> {
       bookId: 'book_sample_guide',
       cfi: 'epubcfi(/6/6!/4/4,/1:0,/1:38)',
       sectionIndex: 2,
-      chapterTitle: '第三章：微信读书划线与起点段评体验',
-      selectedText: '沉浸式阅读不仅需要精美的排版，更离不开随手记录的灵感与批注。「阅见」复刻了微信读书',
+      chapterTitle: '第三章：高亮划线与「本章说」段评体验',
+      selectedText: '沉浸式阅读不仅需要精美的排版，更离不开随手记录的灵感与批注。「阅见」支持多色高亮',
       color: 'blue',
       style: 'squiggly',
       thoughts: [

@@ -2,7 +2,13 @@ import { BookRecord, BookFormat } from '../types/models';
 import { getAllBooks, getAnnotationsByBook, saveBook, saveBookBlob } from './db';
 import { deleteNativeBookFile } from './nativeBridge';
 import { makeTxtBook } from './txtBookAdapter';
-import { classifyBook, estimateWordCount, isLikelyMangaVolume } from './bookClassifier';
+import {
+  classifyBook,
+  cleanBookFileName,
+  estimateWordCount,
+  isLikelyMangaVolume,
+  sanitizeAuthor,
+} from './bookClassifier';
 
 function fnv1aFeed(bytes: Uint8Array, seed: number): number {
   let h = seed >>> 0;
@@ -142,10 +148,10 @@ async function processCoverBlob(blob: Blob): Promise<string> {
     img.onload = () => {
       URL.revokeObjectURL(url);
       const canvas = document.createElement('canvas');
-      const maxW = 300;
-      const maxH = 420;
-      let w = img.width || 300;
-      let h = img.height || 420;
+      const maxW = 240;
+      const maxH = 336;
+      let w = img.width || 240;
+      let h = img.height || 336;
 
       if (w > maxW || h > maxH) {
         const ratio = Math.min(maxW / w, maxH / h);
@@ -158,7 +164,7 @@ async function processCoverBlob(blob: Blob): Promise<string> {
       const ctx = canvas.getContext('2d');
       if (ctx) {
         ctx.drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL('image/webp', 0.82));
+        resolve(canvas.toDataURL('image/webp', 0.76));
       } else {
         resolve('');
       }
@@ -180,11 +186,12 @@ export async function ingestBookFile(opts: {
 }): Promise<BookRecord> {
   const { file, nativePath, fileSize = file.size, onRestoredHistory } = opts;
   const format = detectFormat(file.name) || 'epub';
-  const cleanName = file.name.replace(/\.[^/.]+$/, '');
+  const parsedFile = cleanBookFileName(file.name);
+  const cleanName = parsedFile.title;
   const contentHash = await computeBookFingerprint(file);
 
   let title = cleanName;
-  let author = '本地导入';
+  let author = sanitizeAuthor('', parsedFile.authorFromFile);
   let coverDataUrl = '';
   let isFixedLayout = false;
 
@@ -210,13 +217,17 @@ export async function ingestBookFile(opts: {
         txtBook.destroy?.();
         return {
           title: txtBook.metadata?.title || cleanName,
-          author: txtBook.metadata?.author || '本地文本',
+          author: sanitizeAuthor(txtBook.metadata?.author, parsedFile.authorFromFile),
           exactTextLength,
         };
       }
       // Avoid loading huge (>80MB) PDFs in full during quick shelf ingest
       if (format === 'pdf' && fileSize > 80 * 1024 * 1024) {
-        return { title: cleanName, author: 'PDF 文档', isFixed: true };
+        return {
+          title: cleanName,
+          author: sanitizeAuthor('', parsedFile.authorFromFile),
+          isFixed: true,
+        };
       }
 
       const foliateUrl = new URL('/foliate-js/view.js', window.location.origin).href;
@@ -237,7 +248,7 @@ export async function ingestBookFile(opts: {
       };
       const book = await mod.makeBook(file);
       const t = normalizeMetaText(book.metadata?.title) || cleanName;
-      const a = normalizeMetaText(book.metadata?.author) || (format === 'pdf' ? 'PDF 文档' : '本地导入');
+      const a = sanitizeAuthor(normalizeMetaText(book.metadata?.author), parsedFile.authorFromFile);
       const publisher = normalizeMetaText(book.metadata?.publisher) || undefined;
       const subject = normalizeMetaText(book.metadata?.subject) || undefined;
       const description = normalizeMetaText(book.metadata?.description) || undefined;
@@ -262,17 +273,17 @@ export async function ingestBookFile(opts: {
       };
     } catch (e) {
       console.warn('Metadata extraction fallback:', e);
-      return { title: cleanName, author: '本地导入' };
+      return { title: cleanName, author: sanitizeAuthor('', parsedFile.authorFromFile) };
     }
   })();
 
   const timeoutPromise = new Promise<ExtractedMetadata>((resolve) =>
-    setTimeout(() => resolve({ title: cleanName, author: '本地导入' }), 15000)
+    setTimeout(() => resolve({ title: cleanName, author: sanitizeAuthor('', parsedFile.authorFromFile) }), 15000)
   );
 
   const extracted = await Promise.race([extractionPromise, timeoutPromise]);
   if (extracted.title) title = extracted.title;
-  if (extracted.author) author = extracted.author;
+  if (extracted.author) author = sanitizeAuthor(extracted.author, parsedFile.authorFromFile);
   if (extracted.isFixed) isFixedLayout = true;
 
   if (extracted.coverBlob) {
@@ -346,10 +357,28 @@ export async function ingestBookFile(opts: {
   });
 
   const allBooks = await getAllBooks({ includeRemoved: true });
-  const existingActive = nativePath
-    ? allBooks.find((b) => !b.isRemoved && b.nativePath === nativePath)
-    : undefined;
+  const existingActive =
+    (nativePath ? allBooks.find((b) => !b.isRemoved && b.nativePath === nativePath) : undefined) ??
+    allBooks.find((b) => !b.isRemoved && b.contentHash && b.contentHash === contentHash) ??
+    allBooks.find(
+      (b) =>
+        !b.isRemoved &&
+        !b.contentHash &&
+        fileSize > 0 &&
+        b.fileSize === fileSize &&
+        b.format === format &&
+        normMetaKey(b.title) === normMetaKey(title)
+    );
   if (existingActive) {
+    if (!existingActive.contentHash || (nativePath && !existingActive.nativePath)) {
+      const patched: BookRecord = {
+        ...existingActive,
+        contentHash: existingActive.contentHash || contentHash,
+        nativePath: existingActive.nativePath || nativePath,
+      };
+      await saveBook(patched);
+      return patched;
+    }
     return existingActive;
   }
 
