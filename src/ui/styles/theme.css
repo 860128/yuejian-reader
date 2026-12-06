@@ -788,6 +788,41 @@ body.yj-has-lan-bar .yj-bookshelf-container {
   gap: 4px;
 }
 
+.yj-toc-row {
+  padding: 10px 10px;
+  border-bottom: 1px solid var(--yj-border);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 14px;
+  color: var(--yj-text-primary);
+  transition: background-color 0.14s ease;
+}
+.yj-toc-row:active {
+  background: var(--yj-hover);
+}
+.yj-toc-row.active {
+  background: rgba(var(--yj-primary-rgb), 0.08);
+  border-radius: 10px;
+  border-bottom-color: transparent;
+}
+.yj-toc-row-title {
+  line-height: 1.4;
+}
+.yj-toc-row.active .yj-toc-row-title {
+  color: var(--yj-primary);
+  font-weight: 700;
+}
+.yj-toc-row-current {
+  font-size: 12px;
+  color: var(--yj-text-secondary);
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .yj-theme-chip {
   flex: 1;
   padding: 9px 6px;

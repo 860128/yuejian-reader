@@ -15,6 +15,8 @@ export interface RelocateInfo {
   index: number;
   chapterTitle: string;
   pageLabel?: string;
+  tocId?: number;
+  tocHref?: string;
   sectionTotal?: number;
   locationCurrent?: number;
   locationTotal?: number;
@@ -478,6 +480,8 @@ export class FoliateEngine {
         index,
         chapterTitle,
         pageLabel,
+        tocId: typeof detail.tocItem?.id === 'number' ? detail.tocItem.id : undefined,
+        tocHref: typeof detail.tocItem?.href === 'string' ? detail.tocItem.href : undefined,
         sectionTotal: total > 0 ? total : undefined,
         locationCurrent,
         locationTotal,

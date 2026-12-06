@@ -2110,6 +2110,62 @@ export class ReaderView {
     document.body.appendChild(backdrop);
   }
 
+  private findActiveTocItem(toc: TocItem[]): TocItem | null {
+    if (!toc || toc.length === 0) return null;
+    const flat: TocItem[] = [];
+    const walk = (items: TocItem[]): void => {
+      for (const item of items) {
+        flat.push(item);
+        if (item.subitems?.length) walk(item.subitems);
+      }
+    };
+    walk(toc);
+    if (flat.length === 0) return null;
+
+    if (!this.mangaScroll) {
+      if (typeof this.currentRelocate.tocId === 'number') {
+        const byId = flat.find((item) => item.id === this.currentRelocate.tocId);
+        if (byId) return byId;
+      }
+      if (this.currentRelocate.tocHref) {
+        const byHref = flat.find((item) => item.href === this.currentRelocate.tocHref);
+        if (byHref) return byHref;
+      }
+    }
+
+    const curIdx = this.currentRelocate.index ?? 0;
+    const curLabel = (this.currentRelocate.chapterTitle || '').trim();
+    let bestSecIdx = -1;
+    let tied: TocItem[] = [];
+
+    for (const item of flat) {
+      const secIdx = this.engine.resolveTocHrefToSectionIndex(item);
+      if (secIdx >= 0 && secIdx <= curIdx) {
+        if (secIdx > bestSecIdx) {
+          bestSecIdx = secIdx;
+          tied = [item];
+        } else if (secIdx === bestSecIdx) {
+          tied.push(item);
+        }
+      }
+    }
+
+    if (tied.length > 0) {
+      if (curLabel) {
+        const labelMatch = tied.find((item) => (item.label || '').trim() === curLabel);
+        if (labelMatch) return labelMatch;
+      }
+      return tied[tied.length - 1];
+    }
+
+    if (curLabel) {
+      const byLabel = flat.find((item) => (item.label || '').trim() === curLabel);
+      if (byLabel) return byLabel;
+    }
+
+    return null;
+  }
+
   private openTocNotesSheet(activeTab: 'toc' | 'notes'): void {
     this.closeSheet();
     const backdrop = document.createElement('div');
@@ -2134,11 +2190,30 @@ export class ReaderView {
 
       const body = panel.querySelector('#yj-toc-body')!;
       if (tab === 'toc') {
+        const activeTocItem = this.findActiveTocItem(toc);
+        const progressFullText = formatProgressDisplay(
+          this.buildProgressInput(this.currentRelocate)
+        ).fullText;
+
         const renderTocItems = (items: TocItem[], depth = 0) => {
           for (const item of items) {
+            const isActive = activeTocItem !== null && item === activeTocItem;
             const row = document.createElement('div');
-            row.style.cssText = `padding:10px 8px 10px ${8 + depth * 16}px; border-bottom:1px solid var(--yj-border); font-size:14px; cursor:pointer;`;
-            row.textContent = item.label || '章节';
+            row.className = `yj-toc-row${isActive ? ' active' : ''}`;
+            row.style.paddingLeft = `${10 + depth * 16}px`;
+
+            const titleEl = document.createElement('div');
+            titleEl.className = 'yj-toc-row-title';
+            titleEl.textContent = item.label || '章节';
+            row.appendChild(titleEl);
+
+            if (isActive) {
+              const curEl = document.createElement('div');
+              curEl.className = 'yj-toc-row-current';
+              curEl.textContent = `→ 当前读到 ${progressFullText}`;
+              row.appendChild(curEl);
+            }
+
             row.onclick = () => {
               if (this.mangaScroll) {
                 const idx = this.engine.resolveTocHrefToSectionIndex(item);
@@ -2157,6 +2232,12 @@ export class ReaderView {
           body.innerHTML = `<div style="text-align:center; padding:24px; color:var(--yj-text-secondary);">本书暂无内嵌目录</div>`;
         } else {
           renderTocItems(toc);
+          const targetRow = body.querySelector<HTMLElement>('.yj-toc-row.active');
+          if (targetRow) {
+            requestAnimationFrame(() => {
+              targetRow.scrollIntoView({ block: 'center', behavior: 'auto' });
+            });
+          }
         }
       } else {
         if (this.annotations.length === 0) {
