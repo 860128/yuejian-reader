@@ -92,12 +92,21 @@ body {
   padding-bottom: env(safe-area-inset-bottom);
 }
 
+html:has(.yj-reader-shell, .yj-stats-shell, .yj-ach-shell, .yj-spread-backdrop),
+body:has(.yj-reader-shell, .yj-stats-shell, .yj-ach-shell, .yj-spread-backdrop) {
+  overflow: hidden !important;
+}
+
 /* Bookshelf Grid & Layout */
 .yj-bookshelf-container {
   display: flex;
   flex-direction: column;
   min-height: 100vh;
   padding-bottom: 72px;
+}
+
+body.yj-has-lan-bar .yj-bookshelf-container {
+  min-height: calc(100vh - 44px);
 }
 
 .yj-top-bar {
