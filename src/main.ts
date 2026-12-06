@@ -103,7 +103,12 @@ class YueJianApp {
     }
 
     await seedSampleBooksIfNeeded();
-    await backfillBooksV2Metadata();
+    const { orphanNativePaths } = await backfillBooksV2Metadata();
+    if (isNativeAndroid() && orphanNativePaths.length > 0) {
+      await Promise.all(
+        orphanNativePaths.map((p) => deleteNativeBookFile(p).catch(() => {}))
+      );
+    }
     await syncAndCheckAchievements({ silent: true });
     await this.syncAppTheme();
 
@@ -354,7 +359,10 @@ class YueJianApp {
     if (settings.theme === 'dark') document.body.classList.add('app-dark');
   }
 
-  private async drainPendingAndOrphanedUploads(manual = false): Promise<void> {
+  private async drainPendingAndOrphanedUploads(
+    manual = false,
+    includeOrphans = true
+  ): Promise<void> {
     if (!isNativeAndroid()) return;
     if (this.rescanInFlight) {
       await this.rescanInFlight;
@@ -363,14 +371,17 @@ class YueJianApp {
 
     this.rescanInFlight = (async () => {
       try {
-        const [pending, stored, allBooks] = await Promise.all([
-          listPendingUploads(),
-          listStoredBookFiles(),
-          getAllBooks({ includeRemoved: true }),
-        ]);
-        const orphans = findOrphanedNativeFiles(stored, allBooks, (fileName) =>
-          Boolean(detectFormat(fileName))
-        );
+        const pending = await listPendingUploads();
+        let orphans: BookUploadedEvent[] = [];
+        if (includeOrphans) {
+          const [stored, allBooks] = await Promise.all([
+            listStoredBookFiles(),
+            getAllBooks({ includeRemoved: true }),
+          ]);
+          orphans = findOrphanedNativeFiles(stored, allBooks, (fileName) =>
+            Boolean(detectFormat(fileName))
+          );
+        }
         const newlyQueued = this.uploadQueue.enqueue([...pending, ...orphans]);
         if (manual && newlyQueued === 0 && !this.uploadQueue.isBusy()) {
           this.showToast('本地书库文件已全部在书架中，无需补录');
@@ -399,7 +410,6 @@ class YueJianApp {
     );
     if (existingActive) {
       await acknowledgeUpload(ev.nativePath);
-      this.activeWifiModal?.notifyBookReceived(ev, existingActive);
       return undefined;
     }
 
@@ -421,10 +431,14 @@ class YueJianApp {
     } satisfies BookRecord;
 
     const file = await loadBookFile(dummyBook);
+    let duplicateSkipped = false;
     const record = await ingestBookFile({
       file,
       nativePath: ev.nativePath,
       fileSize: ev.fileSize,
+      onDuplicateSkipped: () => {
+        duplicateSkipped = true;
+      },
       onRestoredHistory: (restored, count) => {
         this.showToast(
           count > 0
@@ -434,6 +448,15 @@ class YueJianApp {
       },
     });
     await acknowledgeUpload(ev.nativePath);
+    if (duplicateSkipped) {
+      if (record.nativePath && record.nativePath !== ev.nativePath) {
+        await deleteNativeBookFile(ev.nativePath).catch(() => {});
+      }
+      if (this.lanServerRunning) {
+        void syncPhoneSnapshotToNative();
+      }
+      return undefined;
+    }
     this.activeWifiModal?.notifyBookReceived(ev, record);
     await this.refreshCurrentTabView();
     if (this.lanServerRunning) {
@@ -697,7 +720,7 @@ class YueJianApp {
     });
     void this.activeWifiModal.show().then(() => {
       if (isNativeAndroid()) {
-        void this.drainPendingAndOrphanedUploads(false);
+        void this.drainPendingAndOrphanedUploads(false, false);
       }
     });
   }

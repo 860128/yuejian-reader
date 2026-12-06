@@ -183,8 +183,9 @@ export async function ingestBookFile(opts: {
   fileSize?: number;
   autoShelf?: boolean;
   onRestoredHistory?: (book: BookRecord, restoredNotesCount: number) => void;
+  onDuplicateSkipped?: (book: BookRecord) => void;
 }): Promise<BookRecord> {
-  const { file, nativePath, fileSize = file.size, onRestoredHistory } = opts;
+  const { file, nativePath, fileSize = file.size, onRestoredHistory, onDuplicateSkipped } = opts;
   const format = detectFormat(file.name) || 'epub';
   const parsedFile = cleanBookFileName(file.name);
   const cleanName = parsedFile.title;
@@ -370,16 +371,20 @@ export async function ingestBookFile(opts: {
         normMetaKey(b.title) === normMetaKey(title)
     );
   if (existingActive) {
+    if (nativePath && existingActive.nativePath && existingActive.nativePath !== nativePath) {
+      await deleteNativeBookFile(nativePath).catch(() => {});
+    }
+    let result = existingActive;
     if (!existingActive.contentHash || (nativePath && !existingActive.nativePath)) {
-      const patched: BookRecord = {
+      result = {
         ...existingActive,
         contentHash: existingActive.contentHash || contentHash,
         nativePath: existingActive.nativePath || nativePath,
       };
-      await saveBook(patched);
-      return patched;
+      await saveBook(result);
     }
-    return existingActive;
+    onDuplicateSkipped?.(result);
+    return result;
   }
 
   const removed = allBooks.filter((b) => b.isRemoved);

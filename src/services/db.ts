@@ -689,7 +689,9 @@ export async function saveAchievementState(state: AchievementState): Promise<voi
   });
 }
 
-async function deduplicateActiveBooks(books: BookRecord[]): Promise<BookRecord[]> {
+async function deduplicateActiveBooks(
+  books: BookRecord[]
+): Promise<{ books: BookRecord[]; orphanNativePaths: string[] }> {
   const active = books.filter((b) => !b.isRemoved);
   const groups = new Map<string, BookRecord[]>();
   for (const b of active) {
@@ -703,6 +705,7 @@ async function deduplicateActiveBooks(books: BookRecord[]): Promise<BookRecord[]
   }
 
   const dupPairs: Array<{ dupId: string; keepId: string }> = [];
+  const candidateOrphanPaths = new Set<string>();
   for (const group of groups.values()) {
     if (group.length < 2) continue;
     // Prefer entry with contentHash, higher readingSeconds/progress, or earlier addedAt
@@ -717,6 +720,9 @@ async function deduplicateActiveBooks(books: BookRecord[]): Promise<BookRecord[]
       const dup = group[i];
       survivor = mergeBookPair(survivor, dup);
       dupPairs.push({ dupId: dup.id, keepId: survivor.id });
+      if (dup.nativePath && dup.nativePath !== survivor.nativePath) {
+        candidateOrphanPaths.add(dup.nativePath);
+      }
     }
     await saveBook(survivor);
   }
@@ -750,14 +756,21 @@ async function deduplicateActiveBooks(books: BookRecord[]): Promise<BookRecord[]
         bookStore.delete(dupId);
       }
     });
-    return getAllBooks({ includeRemoved: true });
+    const refreshed = await getAllBooks({ includeRemoved: true });
+    const stillUsedPaths = new Set(
+      refreshed.map((b) => b.nativePath).filter((p): p is string => Boolean(p))
+    );
+    const orphanNativePaths = [...candidateOrphanPaths].filter((p) => !stillUsedPaths.has(p));
+    return { books: refreshed, orphanNativePaths };
   }
-  return books;
+  return { books, orphanNativePaths: [] };
 }
 
 // V1 -> V2 Metadata Backfill
-export async function backfillBooksV2Metadata(): Promise<void> {
-  const books = await deduplicateActiveBooks(await getAllBooks({ includeRemoved: true }));
+export async function backfillBooksV2Metadata(): Promise<{ orphanNativePaths: string[] }> {
+  const { books, orphanNativePaths } = await deduplicateActiveBooks(
+    await getAllBooks({ includeRemoved: true })
+  );
   for (const book of books) {
     const detectedManga =
       isMangaBook(book) ||
@@ -879,6 +892,8 @@ export async function backfillBooksV2Metadata(): Promise<void> {
       }
     }
   }
+
+  return { orphanNativePaths };
 }
 
 // Export / Backup
