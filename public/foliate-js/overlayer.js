@@ -1,6 +1,37 @@
 const createSVGElement = tag =>
     document.createElementNS('http://www.w3.org/2000/svg', tag)
 
+// Chromium emits an extra full-width block rect alongside inline line rects
+// when a Range crosses intermediate block elements (<p>, <div>); strip
+// enclosing container rects and duplicates so underlines/highlights draw once.
+export const getNormalizedClientRects = range => {
+    const raw = Array.from(range.getClientRects()).filter(r => r && r.width >= 0.5 && r.height >= 0.5)
+    if (raw.length <= 1) return raw
+
+    const eps = 1.2
+    const rectArea = r => r.width * r.height
+    const encloses = (outer, inner) =>
+        outer.left <= inner.left + eps &&
+        outer.right >= inner.right - eps &&
+        outer.top <= inner.top + eps &&
+        outer.bottom >= inner.bottom - eps &&
+        rectArea(outer) > rectArea(inner) + 2
+
+    const withoutContainers = raw.filter((rect, idx) =>
+        !raw.some((other, j) => j !== idx && encloses(rect, other)))
+
+    const deduped = []
+    for (const rect of withoutContainers) {
+        const dup = deduped.some(existing =>
+            Math.abs(existing.left - rect.left) <= eps &&
+            Math.abs(existing.right - rect.right) <= eps &&
+            Math.abs(existing.top - rect.top) <= eps &&
+            Math.abs(existing.bottom - rect.bottom) <= eps)
+        if (!dup) deduped.push(rect)
+    }
+    return deduped
+}
+
 export class Overlayer {
     #svg = createSVGElement('svg')
     #map = new Map()
@@ -17,7 +48,7 @@ export class Overlayer {
     add(key, range, draw, options) {
         if (this.#map.has(key)) this.remove(key)
         if (typeof range === 'function') range = range(this.#svg.getRootNode())
-        const rects = range.getClientRects()
+        const rects = getNormalizedClientRects(range)
         const element = draw(rects, options)
         this.#svg.append(element)
         this.#map.set(key, { range, draw, options, element, rects })
@@ -31,7 +62,7 @@ export class Overlayer {
         for (const obj of this.#map.values()) {
             const { range, draw, options, element } = obj
             this.#svg.removeChild(element)
-            const rects = range.getClientRects()
+            const rects = getNormalizedClientRects(range)
             const el = draw(rects, options)
             this.#svg.append(el)
             obj.element = el
@@ -105,7 +136,7 @@ export class Overlayer {
         if (writingMode === 'vertical-rl' || writingMode === 'vertical-lr')
             for (const { right, top, height } of rects) {
                 const el = createSVGElement('path')
-                const n = Math.round(height / block / 1.5)
+                const n = Math.max(1, Math.round(height / block / 1.5))
                 const inline = height / n
                 const ls = Array.from({ length: n },
                     (_, i) => `l${i % 2 ? -block : block} ${inline}`).join('')
@@ -114,7 +145,7 @@ export class Overlayer {
             }
         else for (const { left, bottom, width } of rects) {
             const el = createSVGElement('path')
-            const n = Math.round(width / block / 1.5)
+            const n = Math.max(1, Math.round(width / block / 1.5))
             const inline = width / n
             const ls = Array.from({ length: n },
                 (_, i) => `l${inline} ${i % 2 ? block : -block}`).join('')
