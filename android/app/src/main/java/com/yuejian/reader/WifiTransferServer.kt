@@ -28,6 +28,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import org.json.JSONObject
 
 class WifiTransferServer(
     private val context: Context,
@@ -262,19 +263,24 @@ class WifiTransferServer(
 
             when {
                 method == "GET" && (path == "/" || path == "/index.html") -> servePublicAsset(output, "index.html")
+                method == "GET" && path == "/favicon.ico" -> {
+                    val header = "HTTP/1.1 204 No Content\r\nCache-Control: public, max-age=86400\r\nConnection: close\r\n\r\n"
+                    output.write(header.toByteArray(StandardCharsets.US_ASCII))
+                    output.flush()
+                }
                 method == "GET" && (path == "/upload" || path == "/portal" || path == "/upload.html") -> servePortalHtml(output)
                 method == "GET" && path == "/api/ping" -> {
                     val ver = try {
-                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.2.6"
+                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.2.7"
                     } catch (_: Exception) {
-                        "2.2.6"
+                        "2.2.7"
                     }
                     sendJson(output, 200, "OK", """{"ok":true,"app":"YueJian","mode":"lan-host","version":"${jsonEscape(ver)}"}""")
                 }
                 method == "GET" && path == "/api/books" -> serveBooksList(output)
                 method == "GET" && path == "/api/book-file" -> serveBookFile(output, query, headers)
                 method == "GET" && path == "/api/sync/state" -> serveSyncState(output)
-                method == "GET" && path == "/api/sync/covers" -> serveSyncCovers(output, headers)
+                method == "GET" && path == "/api/sync/covers" -> serveSyncCovers(output, query, headers)
                 method == "POST" && path == "/api/sync/push" -> handleSyncPush(input, output, headers)
                 method == "POST" && path == "/api/upload" -> handleUpload(input, output, query, headers)
                 method == "GET" -> servePublicAsset(output, path.removePrefix("/"))
@@ -528,7 +534,7 @@ class WifiTransferServer(
         sendResponse(output, 200, "OK", "application/json; charset=utf-8", bytes)
     }
 
-    private fun serveSyncCovers(output: OutputStream, headers: Map<String, String>) {
+    private fun serveSyncCovers(output: OutputStream, query: String, headers: Map<String, String>) {
         val (bytes, mtime) = synchronized(syncLock) {
             if (syncCoversFile.exists() && syncCoversFile.isFile) {
                 try {
@@ -540,8 +546,39 @@ class WifiTransferServer(
                 null to 0L
             }
         }
-        val payload = if (bytes == null || bytes.isEmpty()) "{}".toByteArray(StandardCharsets.UTF_8) else bytes
-        val etag = "W/\"${payload.size}-$mtime\""
+        val rawIds = extractQueryParam(query, "ids")
+            ?: extractQueryParam(query, "bookIds")
+            ?: extractQueryParam(query, "id")
+        val requestedIds = rawIds
+            ?.split(',')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toCollection(LinkedHashSet())
+            ?.takeIf { it.isNotEmpty() }
+
+        val fullBytes = if (bytes == null || bytes.isEmpty()) ByteArray(0) else bytes
+        val (payload, etag) = if (requestedIds != null) {
+            val filtered = JSONObject()
+            if (fullBytes.isNotEmpty()) {
+                try {
+                    val src = JSONObject(String(fullBytes, StandardCharsets.UTF_8))
+                    for (id in requestedIds) {
+                        if (src.has(id)) {
+                            filtered.put(id, src.get(id))
+                        }
+                    }
+                } catch (_: Exception) {
+                    // ignore malformed cover cache
+                }
+            }
+            val filteredBytes = filtered.toString().toByteArray(StandardCharsets.UTF_8)
+            val idsSig = requestedIds.sorted().joinToString(",").hashCode()
+            filteredBytes to "W/\"${filteredBytes.size}-$mtime-$idsSig\""
+        } else {
+            val allBytes = if (fullBytes.isEmpty()) "{}".toByteArray(StandardCharsets.UTF_8) else fullBytes
+            allBytes to "W/\"${allBytes.size}-$mtime\""
+        }
+
         val ifNoneMatch = headers["if-none-match"]?.trim()
         if (ifNoneMatch != null && ifNoneMatch == etag) {
             val header = buildString {

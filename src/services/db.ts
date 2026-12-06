@@ -689,6 +689,34 @@ export async function saveAchievementState(state: AchievementState): Promise<voi
   });
 }
 
+export function mergeLogsAfterDeduplication(
+  allLogs: ReadingDailyLog[],
+  dupToKeep: Map<string, string>
+): ReadingDailyLog[] {
+  const affectedKeepIds = new Set(dupToKeep.values());
+  const byCanonicalId = new Map<string, ReadingDailyLog>();
+  for (const log of allLogs) {
+    const targetBookId = dupToKeep.get(log.bookId) ?? log.bookId;
+    if (!dupToKeep.has(log.bookId) && !affectedKeepIds.has(log.bookId)) continue;
+    const canonicalId = `${log.dateKey}__${targetBookId}`;
+    const prev = byCanonicalId.get(canonicalId);
+    if (prev) {
+      byCanonicalId.set(canonicalId, {
+        ...prev,
+        seconds: (prev.seconds || 0) + (log.seconds || 0),
+        updatedAt: Math.max(prev.updatedAt || 0, log.updatedAt || 0),
+      });
+    } else {
+      byCanonicalId.set(canonicalId, {
+        ...log,
+        id: canonicalId,
+        bookId: targetBookId,
+      });
+    }
+  }
+  return Array.from(byCanonicalId.values());
+}
+
 async function deduplicateActiveBooks(
   books: BookRecord[]
 ): Promise<{ books: BookRecord[]; orphanNativePaths: string[] }> {
@@ -744,12 +772,14 @@ async function deduplicateActiveBooks(
         }
       }
       const logStore = tx.objectStore('readingLogs');
+      const mergedLogs = mergeLogsAfterDeduplication(allLogs, dupToKeep);
       for (const log of allLogs) {
-        const keepId = dupToKeep.get(log.bookId);
-        if (keepId) {
+        if (dupToKeep.has(log.bookId)) {
           logStore.delete(log.id);
-          logStore.put({ ...log, id: `${log.dateKey}__${keepId}`, bookId: keepId });
         }
+      }
+      for (const mergedLog of mergedLogs) {
+        logStore.put(mergedLog);
       }
       const bookStore = tx.objectStore('books');
       for (const { dupId } of dupPairs) {
@@ -893,7 +923,75 @@ export async function backfillBooksV2Metadata(): Promise<{ orphanNativePaths: st
     }
   }
 
+  await reconcileReadingSecondsAndLogs(await getAllBooks({ includeRemoved: true }));
   return { orphanNativePaths };
+}
+
+export function computeDurationReconciliation(
+  books: BookRecord[],
+  logs: ReadingDailyLog[]
+): { booksToSave: BookRecord[]; logsToPut: ReadingDailyLog[] } {
+  const logSumByBook = new Map<string, number>();
+  const logsById = new Map<string, ReadingDailyLog>();
+  for (const log of logs) {
+    logsById.set(log.id, log);
+    logSumByBook.set(log.bookId, (logSumByBook.get(log.bookId) ?? 0) + (log.seconds || 0));
+  }
+
+  const booksToSave: BookRecord[] = [];
+  const logsToPut: ReadingDailyLog[] = [];
+  for (const book of books) {
+    const logSum = Math.round(logSumByBook.get(book.id) ?? 0);
+    const bookSec = Math.round(book.readingSeconds || 0);
+    if (logSum > bookSec) {
+      booksToSave.push({ ...book, readingSeconds: logSum });
+    } else if (bookSec > logSum) {
+      const delta = bookSec - logSum;
+      const anchorTs = book.lastReadAt || book.addedAt || Date.now();
+      const { dateKey, yearMonth, year } = formatDateKey(new Date(anchorTs));
+      const logId = `${dateKey}__${book.id}`;
+      const existing = logsById.get(logId);
+      const nextLog: ReadingDailyLog = existing
+        ? {
+            ...existing,
+            seconds: (existing.seconds || 0) + delta,
+            updatedAt: Math.max(existing.updatedAt || 0, anchorTs),
+          }
+        : {
+            id: logId,
+            dateKey,
+            yearMonth,
+            year,
+            bookId: book.id,
+            seconds: delta,
+            updatedAt: anchorTs,
+          };
+      logsById.set(logId, nextLog);
+      logsToPut.push(nextLog);
+    }
+  }
+  return { booksToSave, logsToPut };
+}
+
+async function reconcileReadingSecondsAndLogs(books: BookRecord[]): Promise<void> {
+  const logs = await getAllReadingLogs();
+  const { booksToSave, logsToPut } = computeDurationReconciliation(books, logs);
+  if (booksToSave.length === 0 && logsToPut.length === 0) return;
+
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(['books', 'readingLogs'], 'readwrite');
+    tx.onerror = () => reject(tx.error);
+    tx.oncomplete = () => resolve();
+    const bookStore = tx.objectStore('books');
+    for (const b of booksToSave) {
+      bookStore.put(b);
+    }
+    const logStore = tx.objectStore('readingLogs');
+    for (const l of logsToPut) {
+      logStore.put(l);
+    }
+  });
 }
 
 // Export / Backup
@@ -1571,15 +1669,15 @@ export async function mergeLanSyncStateJson(
       logsMerged++;
     }
 
-    const secondsByBook = new Map<string, number>();
-    for (const log of logMap.values()) {
-      secondsByBook.set(log.bookId, (secondsByBook.get(log.bookId) ?? 0) + (log.seconds || 0));
+    const { booksToSave, logsToPut } = computeDurationReconciliation(
+      Array.from(bookMap.values()),
+      Array.from(logMap.values())
+    );
+    for (const b of booksToSave) {
+      bookMap.set(b.id, b);
     }
-    for (const [id, book] of bookMap.entries()) {
-      const summed = secondsByBook.get(id) ?? 0;
-      if (summed > (book.readingSeconds || 0)) {
-        bookMap.set(id, { ...book, readingSeconds: summed });
-      }
+    for (const l of logsToPut) {
+      logMap.set(l.id, l);
     }
 
     let mergedProfile: UserProfile | null = null;

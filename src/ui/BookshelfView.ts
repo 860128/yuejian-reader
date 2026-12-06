@@ -7,6 +7,8 @@ import {
   isMangaBook,
 } from '../services/bookClassifier';
 import { getAllBooks, getAllShelves, saveBook, saveShelf } from '../services/db';
+import { isLanClientActive } from '../services/lanSync';
+import { recordAchievementAction } from '../services/achievements';
 
 const CHUNK_SIZE = 60;
 const STYLE_ELEMENT_ID = 'yj-wr-bookshelf-styles';
@@ -61,6 +63,8 @@ export class BookshelfView {
   private stageEl: HTMLElement | null = null;
   private batchBarHostEl: HTMLElement | null = null;
   private batchBtnEl: HTMLButtonElement | null = null;
+  private searchAchievementRecorded = false;
+  private searchAchTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(container: HTMLElement, callbacks: BookshelfCallbacks) {
     this.container = container;
@@ -173,20 +177,22 @@ export class BookshelfView {
     searchInput.placeholder = '搜索书架或全书正文…';
     searchInput.value = this.searchQuery;
 
-    const divider = document.createElement('span');
-    divider.className = 'yj-wr-capsule-divider';
-
-    const wifiBtn = document.createElement('button');
-    wifiBtn.type = 'button';
-    wifiBtn.id = 'yj-btn-wifi';
-    wifiBtn.className = 'yj-wr-wifi-btn';
-    wifiBtn.textContent = 'WiFi传书';
-    wifiBtn.onclick = () => this.callbacks.onOpenWifi?.();
-
     capsule.appendChild(searchIcon);
     capsule.appendChild(searchInput);
-    capsule.appendChild(divider);
-    capsule.appendChild(wifiBtn);
+    if (!isLanClientActive()) {
+      const divider = document.createElement('span');
+      divider.className = 'yj-wr-capsule-divider';
+
+      const wifiBtn = document.createElement('button');
+      wifiBtn.type = 'button';
+      wifiBtn.id = 'yj-btn-wifi';
+      wifiBtn.className = 'yj-wr-wifi-btn';
+      wifiBtn.textContent = 'WiFi传书';
+      wifiBtn.onclick = () => this.callbacks.onOpenWifi?.();
+
+      capsule.appendChild(divider);
+      capsule.appendChild(wifiBtn);
+    }
     searchWrap.appendChild(capsule);
 
     const deepHint = document.createElement('button');
@@ -259,6 +265,18 @@ export class BookshelfView {
       this.renderedCount = CHUNK_SIZE;
       updateDeepHint();
       this.renderStageContent();
+
+      if (!this.searchAchievementRecorded) {
+        if (this.searchAchTimer) clearTimeout(this.searchAchTimer);
+        if (this.searchQuery.trim().length > 0) {
+          this.searchAchTimer = setTimeout(() => {
+            if (!this.searchAchievementRecorded && this.searchQuery.trim().length > 0) {
+              this.searchAchievementRecorded = true;
+              void recordAchievementAction('searchUsed');
+            }
+          }, 500);
+        }
+      }
     });
 
     return stickyTop;
@@ -484,7 +502,7 @@ export class BookshelfView {
         <div class="yj-empty-state">
           <div style="font-size:40px; margin-bottom:12px;">📚</div>
           <div style="font-weight:600; color:var(--yj-text-primary); margin-bottom:6px;">${escapeHtml(emptyMessage || '书架空空如也')}</div>
-          <div>${emptyMessage ? '导入书籍或调整分类后即可在此查看' : '点击右上角「⊕ 导入」或「WiFi传书」，电脑拖拽即可秒传海量电子书'}</div>
+          <div>${emptyMessage ? '导入书籍或调整分类后即可在此查看' : isLanClientActive() ? '点击右上角「⊕ 导入」或顶部「📤 传书」，电脑拖拽即可秒传电子书' : '点击右上角「⊕ 导入」或「WiFi传书」，电脑拖拽即可秒传海量电子书'}</div>
         </div>`;
       return;
     }

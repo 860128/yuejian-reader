@@ -174,6 +174,7 @@ export interface AchievementEvalContext {
 
 export type AchievementActionType =
   | 'bookOpened'
+  | 'darkModeUsed'
   | 'spreadUsed'
   | 'zoomUsed'
   | 'searchUsed'
@@ -1238,6 +1239,8 @@ export function recordAchievementAction(
         }
         f.dailyUniqueBooksMax = Math.max(f.dailyUniqueBooksMax, f.dailyOpenedBookIds.length);
       }
+    } else if (action === 'darkModeUsed') {
+      f.darkModeReadCount += 1;
     } else if (action === 'spreadUsed') {
       f.spreadUsedCount += 1;
     } else if (action === 'zoomUsed') {

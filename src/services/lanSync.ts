@@ -2,6 +2,7 @@ import {
   applyLanSyncCoversJson,
   exportLanSyncCoversJson,
   exportLanSyncStateJson,
+  getAllBooks,
   mergeLanSyncStateJson,
 } from './db';
 import {
@@ -234,6 +235,24 @@ export async function uploadFileToPhone(
 async function pullCoversFromPhoneIfNeeded(): Promise<void> {
   if (!lanClientActive) return;
   try {
+    const activeBooks = await getAllBooks({ includeRemoved: false });
+    const missingIds = activeBooks.filter((b) => !b.coverDataUrl).map((b) => b.id);
+    if (activeBooks.length > 0 && missingIds.length === 0) {
+      return;
+    }
+
+    if (missingIds.length > 0) {
+      const res = await fetchWithTimeout(
+        `/api/sync/covers?ids=${encodeURIComponent(missingIds.join(','))}`,
+        { method: 'GET', cache: 'no-store' },
+        8000
+      );
+      if (!res.ok) return;
+      const text = await res.text();
+      await applyLanSyncCoversJson(text);
+      return;
+    }
+
     const prevEtag = typeof localStorage !== 'undefined' ? localStorage.getItem(COVERS_ETAG_KEY) || '' : '';
     const headers: Record<string, string> = {};
     if (prevEtag) {

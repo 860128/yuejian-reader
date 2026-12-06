@@ -109,6 +109,7 @@ export class ReaderView {
   private zoomBarHideTimer: ReturnType<typeof setTimeout> | null = null;
   private zoomBarRemoveTimer: ReturnType<typeof setTimeout> | null = null;
   private zoomBarHovered = false;
+  private zoomAchievementRecorded = false;
   private isClosed = false;
   private lastStageTapAt = 0;
   private spreadModal: MangaSpreadModal | null = null;
@@ -212,6 +213,7 @@ export class ReaderView {
 
     this.manga.attachTouchZoom(this.stageEl, this.viewportEl, (scale) => {
       this.updateZoomFab(scale, true);
+      this.markZoomAchievementUsed(scale);
     });
 
     try {
@@ -459,6 +461,9 @@ export class ReaderView {
     this.bottomHudEl.querySelector('#yj-rd-theme-toggle')?.addEventListener('click', async () => {
       this.settings.theme = this.settings.theme === 'dark' ? 'light' : 'dark';
       await this.applyAndPersistSettings();
+      if (this.settings.theme === 'dark') {
+        void recordAchievementAction('darkModeUsed');
+      }
       const btn = this.bottomHudEl.querySelector('#yj-rd-theme-toggle');
       if (btn) {
         btn.innerHTML = `<span>${this.settings.theme === 'dark' ? '☀️' : '🌙'}</span><span>${this.settings.theme === 'dark' ? '日间' : '夜间'}</span>`;
@@ -749,6 +754,13 @@ export class ReaderView {
     return this.manga.getScale();
   }
 
+  private markZoomAchievementUsed(scale: number): void {
+    if (!this.zoomAchievementRecorded && Math.abs(scale - 1) > 0.05) {
+      this.zoomAchievementRecorded = true;
+      void recordAchievementAction('zoomUsed');
+    }
+  }
+
   private setMediaZoom(nextScale: number, persist = true, showBar = true): number {
     const clamped = Math.max(0.4, Math.min(2.5, Number.isFinite(nextScale) ? nextScale : 1));
     const snapped = Math.abs(clamped - 1) < 0.03 ? 1 : Number(clamped.toFixed(2));
@@ -767,8 +779,8 @@ export class ReaderView {
       saveMediaZoom(this.mangaScroll ? 'scroll' : 'paged', applied);
     }
     this.updateZoomFab(applied, showBar);
-    if (showBar && Math.abs(applied - 1) > 0.02) {
-      void recordAchievementAction('zoomUsed');
+    if (showBar) {
+      this.markZoomAchievementUsed(applied);
     }
     const sheetPctEl = document.getElementById('yj-m-zoom-pct');
     if (sheetPctEl) {
@@ -1564,6 +1576,7 @@ export class ReaderView {
     this.manga.attachTouchZoom(this.stageEl, this.mangaScrollHostEl, (scale) => {
       if (Math.abs(scale - 1) > 0.02 || !this.mangaScroll) {
         this.updateZoomFab(scale, true);
+        this.markZoomAchievementUsed(scale);
       } else {
         this.updateZoomFab(this.mangaScroll.getZoomScale(), false);
       }
@@ -1575,6 +1588,7 @@ export class ReaderView {
       initialZoom: savedZoom,
       onZoomChange: (scale) => {
         this.updateZoomFab(scale, false);
+        this.markZoomAchievementUsed(scale);
       },
       onRelocate: (info) => {
         this.handleRelocate({
@@ -1607,6 +1621,7 @@ export class ReaderView {
     this.engine.applySettings(this.settings, this.book.mangaBleed);
     this.manga.attachTouchZoom(this.stageEl, this.viewportEl, (scale) => {
       this.updateZoomFab(scale, true);
+      this.markZoomAchievementUsed(scale);
     });
     await this.engine.goTo(savedIndex);
     this.engine.expandView();
@@ -2556,8 +2571,12 @@ export class ReaderView {
 
       panel.querySelectorAll('.yj-theme-chip').forEach((btn) => {
         btn.addEventListener('click', async () => {
+          const prevTheme = this.settings.theme;
           this.settings.theme = (btn as HTMLElement).dataset.theme as ReaderSettings['theme'];
           await this.applyAndPersistSettings();
+          if (this.settings.theme === 'dark' && prevTheme !== 'dark') {
+            void recordAchievementAction('darkModeUsed');
+          }
           render();
         });
       });

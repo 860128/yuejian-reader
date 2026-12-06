@@ -256,6 +256,18 @@ class YueJianApp {
     document.body.prepend(bar);
     this.lanBarEl = bar;
 
+    const wifiNavBtn = this.navEl.querySelector<HTMLElement>('[data-nav="wifi"]');
+    if (wifiNavBtn) {
+      wifiNavBtn.style.display = 'none';
+    }
+
+    const barLeft = bar.querySelector<HTMLElement>('.yj-lan-bar-left');
+    if (barLeft) {
+      barLeft.style.cursor = 'pointer';
+      barLeft.title = '点击查看连接状态与传书入口';
+      barLeft.addEventListener('click', () => this.openWifiModal());
+    }
+
     const updateStatusUi = () => {
       const dotEl = bar.querySelector<HTMLElement>('#yj-lan-dot');
       const statusTextEl = bar.querySelector<HTMLElement>('#yj-lan-status-text');

@@ -537,13 +537,16 @@ export class ProfileView {
     const monthMins = Math.floor(monthSeconds / 60);
 
     let readingCount = 0;
+    let unreadCount = 0;
     let finishedCount = 0;
     for (const book of this.books) {
       const bucket = getProgressBucket(book);
       if (book.isFinished || book.progress >= 0.98 || bucket === 'finished') {
         finishedCount += 1;
-      } else if (!book.isRemoved && book.progress > 0 && !book.isFinished && book.progress < 0.98) {
+      } else if (!book.isRemoved && book.progress > 0) {
         readingCount += 1;
+      } else if (!book.isRemoved) {
+        unreadCount += 1;
       }
     }
 
@@ -634,7 +637,7 @@ export class ProfileView {
           </div>
           <div class="yj-profile-grid-text">
             <div class="yj-profile-grid-title">在读</div>
-            <div class="yj-profile-grid-sub">累计 ${readingCount} 本</div>
+            <div class="yj-profile-grid-sub">${unreadCount > 0 ? `已开读 ${readingCount} 本 · 未读 ${unreadCount} 本` : `已开读 ${readingCount} 本`}</div>
           </div>
         </button>
 
