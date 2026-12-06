@@ -601,7 +601,7 @@ export const DEFAULT_ACHIEVEMENT_FLAGS: AchievementEventFlags = {
   softRemovedCount: 0,
   midnightReadDays: 0,
   earlyBirdReadDays: 0,
-  triedToPayEasterEgg: false,
+  weekendReadDays: 0,
   dailyUniqueBooksMax: 0,
   dailyOpenedBookIds: [],
 };
@@ -645,7 +645,8 @@ export function normalizeAchievementState(raw: unknown): AchievementState {
       earlyBirdReadDays: num(f.earlyBirdReadDays),
       lastMidnightDateKey: typeof f.lastMidnightDateKey === 'string' ? f.lastMidnightDateKey : undefined,
       lastEarlyBirdDateKey: typeof f.lastEarlyBirdDateKey === 'string' ? f.lastEarlyBirdDateKey : undefined,
-      triedToPayEasterEgg: Boolean(f.triedToPayEasterEgg),
+      weekendReadDays: num(f.weekendReadDays),
+      lastWeekendDateKey: typeof f.lastWeekendDateKey === 'string' ? f.lastWeekendDateKey : undefined,
       dailyUniqueBooksMax: num(f.dailyUniqueBooksMax),
       dailyOpenedDateKey: typeof f.dailyOpenedDateKey === 'string' ? f.dailyOpenedDateKey : undefined,
       dailyOpenedBookIds: Array.isArray(f.dailyOpenedBookIds)
@@ -1457,7 +1458,8 @@ export async function mergeLanSyncStateJson(
           earlyBirdReadDays: Math.max(lf.earlyBirdReadDays, rf.earlyBirdReadDays),
           lastMidnightDateKey: lf.lastMidnightDateKey || rf.lastMidnightDateKey,
           lastEarlyBirdDateKey: lf.lastEarlyBirdDateKey || rf.lastEarlyBirdDateKey,
-          triedToPayEasterEgg: lf.triedToPayEasterEgg || rf.triedToPayEasterEgg,
+          weekendReadDays: Math.max(lf.weekendReadDays, rf.weekendReadDays),
+          lastWeekendDateKey: lf.lastWeekendDateKey || rf.lastWeekendDateKey,
           dailyUniqueBooksMax: Math.max(lf.dailyUniqueBooksMax, rf.dailyUniqueBooksMax),
           dailyOpenedDateKey: lf.dailyOpenedDateKey || rf.dailyOpenedDateKey,
           dailyOpenedBookIds: Array.from(

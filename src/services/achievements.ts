@@ -83,11 +83,11 @@ export interface ReaderRankInfo {
 }
 
 export const READER_RANKS: Array<{ level: number; title: string; reputation: string; minPoints: number }> = [
-  { level: 1, title: '初出茅庐', reputation: '中立', minPoints: 0 },
-  { level: 2, title: '书海学徒', reputation: '友善', minPoints: 60 },
-  { level: 3, title: '藏经阁执事', reputation: '尊敬', minPoints: 160 },
-  { level: 4, title: '达拉然大法师', reputation: '崇敬', minPoints: 320 },
-  { level: 5, title: '艾泽拉斯博学者', reputation: '崇拜', minPoints: 520 },
+  { level: 1, title: '书海学徒', reputation: '初窥门径', minPoints: 0 },
+  { level: 2, title: '执卷书生', reputation: '渐入佳境', minPoints: 60 },
+  { level: 3, title: '藏经阁主', reputation: '博闻强识', minPoints: 160 },
+  { level: 4, title: '书山宗师', reputation: '炉火纯青', minPoints: 300 },
+  { level: 5, title: '鸿儒大成', reputation: '登峰造极', minPoints: 480 },
 ];
 
 export interface AchievementEvalMetrics {
@@ -98,6 +98,7 @@ export interface AchievementEvalMetrics {
   totalSeconds: number;
   longestStreakDays: number;
   maxSingleDaySeconds: number;
+  distinctReadMonths: number;
   finishedCount: number;
   finishedTextWordSum: number;
   inProgressCount: number;
@@ -177,8 +178,7 @@ export type AchievementActionType =
   | 'zoomUsed'
   | 'searchUsed'
   | 'lanOrWifiUsed'
-  | 'softRemoved'
-  | 'triedToPayEasterEgg';
+  | 'softRemoved';
 
 const BUILTIN_SHELF_IDS = new Set(['reading', 'want', 'finished', 'archived']);
 const TOAST_STYLE_ID = 'yj-achievement-toast-styles';
@@ -364,9 +364,9 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     rarity: 'legendary',
     points: 40,
     icon: '🏛️',
-    title: '达拉然图书馆长',
-    desc: '藏书突破 500 本。你的手机存储正在大声赞美你的求知欲！',
-    rewardTitle: '达拉然馆长',
+    title: '私人藏经阁',
+    desc: '藏书突破 500 本。你的本地书库已经堪比一座私人藏经阁！',
+    rewardTitle: '藏经阁主',
     target: 500,
     unit: '本',
     measure: (m) => ({ current: m.bookCount, unlocked: m.bookCount >= 500 }),
@@ -434,7 +434,7 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     points: 25,
     icon: '🔥',
     title: '五十小时修行',
-    desc: '累计阅读时长达到 50 小时，已经够刷一遍副本开荒了。',
+    desc: '累计阅读时长达到 50 小时，相当于完整追完一部长篇神作。',
     target: 50,
     unit: '小时',
     measure: (m) => {
@@ -533,9 +533,9 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     rarity: 'uncommon',
     points: 10,
     icon: '🗡️',
-    title: '首杀达成！',
-    desc: '读完人生中第 1 本书。全通纪念，必须截图发个……算了单机自嗨。',
-    rewardTitle: '首杀开荒者',
+    title: '首卷通关',
+    desc: '完整读完第 1 本书！终于不再是只看前三章的鸽子精。',
+    rewardTitle: '破冰读者',
     target: 1,
     unit: '本',
     measure: (m) => ({ current: m.finishedCount, unlocked: m.finishedCount >= 1 }),
@@ -599,8 +599,8 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     rarity: 'rare',
     points: 15,
     icon: '🐙',
-    title: '三心二意开荒团',
-    desc: '同时有 ≥ 5 本书处于“在读”状态——今天看这本，明天换那本！',
+    title: '多线并进',
+    desc: '同时有 ≥ 5 本书处于“在读”状态——今天翻这本，明天换那本，绝不单调！',
     target: 5,
     unit: '本',
     measure: (m) => ({ current: m.inProgressCount, unlocked: m.inProgressCount >= 5 }),
@@ -754,33 +754,37 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
 
   // ======================== 5. 光辉整活 (feats) ========================
   {
-    id: 'zero_topup_emperor',
+    id: 'weekend_hermit',
     category: 'feats',
     rarity: 'feat',
     points: 10,
-    icon: '💳',
-    title: '零氪大帝',
-    desc: '在本软件累计充值 ¥0.00，已自动获赠永久尊贵离线超级会员，全书架无限免费读！',
-    rewardTitle: '零氪大帝',
-    target: 1,
-    unit: '次',
-    measure: () => ({ current: 1, unlocked: true }),
-  },
-  {
-    id: 'anti_pay_easter_egg',
-    category: 'feats',
-    rarity: 'feat',
-    points: 10,
-    icon: '🚫',
-    title: '你甚至找不到充值入口',
-    desc: '嘴上说不要充钱，手指却诚实地戳了成就馆右上角的“试试充值”按钮。想充钱？门都没有！',
-    secretHint: '提示：成就馆右上角似乎藏着一个写着「试试充值」的整活按钮…',
-    rewardTitle: '反氪金战士',
+    icon: '🛋️',
+    title: '周末宅家读',
+    desc: '周六或周日打开书架看书。“外面太阳再好，也不如窝在床上翻两章。”',
+    secretHint: '提示：周末放假时打开任意一本书阅读即可点亮。',
+    rewardTitle: '宅家书虫',
     target: 1,
     unit: '次',
     measure: (m) => ({
-      current: m.flags.triedToPayEasterEgg ? 1 : 0,
-      unlocked: m.flags.triedToPayEasterEgg,
+      current: m.flags.weekendReadDays,
+      unlocked: m.flags.weekendReadDays >= 1,
+    }),
+  },
+  {
+    id: 'cross_season_reader',
+    category: 'feats',
+    rarity: 'feat',
+    points: 15,
+    icon: '🍂',
+    title: '四季书友',
+    desc: '在 ≥ 3 个不同的月份都留下了阅读足迹，看书早已成为日常习惯。',
+    secretHint: '提示：跨越 3 个不同月份保持阅读记录。',
+    rewardTitle: '四季书友',
+    target: 3,
+    unit: '个月',
+    measure: (m) => ({
+      current: m.distinctReadMonths,
+      unlocked: m.distinctReadMonths >= 3,
     }),
   },
   {
@@ -867,15 +871,15 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     }),
   },
   {
-    id: 'leeroy_jenkins',
+    id: 'channel_hopper',
     category: 'feats',
     rarity: 'feat',
     points: 15,
-    icon: '🐔',
-    title: '火车王里诺艾！',
-    desc: '同一天内连续打开 ≥ 3 本不同的书，一个人就是一支同时开荒三线剧情的队伍！',
+    icon: '🤹',
+    title: '今日串台王',
+    desc: '同一天内翻阅 ≥ 3 本不同的书，脑内同时追更三条剧情线！',
     secretHint: '提示：今天多点开几本不同的书翻翻？',
-    rewardTitle: '火车王',
+    rewardTitle: '跨书串台王',
     target: 3,
     unit: '本',
     measure: (m) => ({
@@ -964,6 +968,12 @@ export function evaluateAchievements(ctx: AchievementEvalContext): AchievementSu
   const logsTotalSeconds = logs.reduce((s, l) => s + (l.seconds || 0), 0);
   const totalSeconds = Math.max(logsTotalSeconds, booksTotalSeconds);
   const customShelfCount = shelves.filter((s) => !BUILTIN_SHELF_IDS.has(s.id)).length;
+  const monthSet = new Set<string>();
+  for (const log of logs) {
+    if ((log.seconds || 0) > 0 && log.yearMonth) {
+      monthSet.add(log.yearMonth);
+    }
+  }
 
   let totalThoughtsCount = 0;
   let mangaPageCommentsCount = 0;
@@ -983,6 +993,7 @@ export function evaluateAchievements(ctx: AchievementEvalContext): AchievementSu
     totalSeconds,
     longestStreakDays: computeLongestReadingStreak(logs),
     maxSingleDaySeconds: computeMaxSingleDaySeconds(logs),
+    distinctReadMonths: monthSet.size,
     finishedCount,
     finishedTextWordSum,
     inProgressCount,
@@ -1208,6 +1219,11 @@ export function recordAchievementAction(
           f.lastEarlyBirdDateKey = dateKey;
         }
       }
+      const dayOfWeek = now.getDay();
+      if ((dayOfWeek === 0 || dayOfWeek === 6) && f.lastWeekendDateKey !== dateKey) {
+        f.weekendReadDays += 1;
+        f.lastWeekendDateKey = dateKey;
+      }
       if (payload?.isDark) {
         f.darkModeReadCount += 1;
       }
@@ -1232,8 +1248,6 @@ export function recordAchievementAction(
       f.lanOrWifiUsedCount += 1;
     } else if (action === 'softRemoved') {
       f.softRemovedCount += 1;
-    } else if (action === 'triedToPayEasterEgg') {
-      f.triedToPayEasterEgg = true;
     }
 
     await saveAchievementState(state);
@@ -1243,4 +1257,14 @@ export function recordAchievementAction(
   // Update flags sequentially, then evaluate & toast cleanly
   syncChain = syncChain.then(run, run);
   return syncAndCheckAchievements();
+}
+
+const VALID_TITLES_SET = new Set(
+  ACHIEVEMENT_CATALOG.map((a) => a.rewardTitle).filter((t): t is string => Boolean(t))
+);
+
+/** Verify that a saved profile title exists in the current achievement catalog. */
+export function isValidAchievementTitle(title?: string): boolean {
+  const trimmed = typeof title === 'string' ? title.trim() : '';
+  return trimmed.length > 0 && VALID_TITLES_SET.has(trimmed);
 }

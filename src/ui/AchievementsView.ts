@@ -5,8 +5,8 @@ import {
   AchievementSummary,
   EvaluatedAchievement,
   RARITY_META,
+  isValidAchievementTitle,
   loadAchievementSummary,
-  recordAchievementAction,
 } from '../services/achievements';
 
 export interface AchievementsCallbacks {
@@ -62,30 +62,6 @@ function ensureAchievementsStyles(): void {
       font-size: 17px;
       font-weight: 700;
       color: var(--yj-text-primary);
-    }
-    .yj-ach-pay-btn {
-      height: 32px;
-      padding: 0 11px;
-      border-radius: 999px;
-      border: 1px solid rgba(245, 158, 11, 0.5);
-      background: linear-gradient(135deg, rgba(245, 158, 11, 0.16), rgba(234, 179, 8, 0.08));
-      color: #d97706;
-      font-size: 12px;
-      font-weight: 700;
-      cursor: pointer;
-      flex-shrink: 0;
-      white-space: nowrap;
-    }
-    body.app-dark .yj-ach-pay-btn {
-      color: #fbbf24;
-    }
-    .yj-ach-pay-btn.done {
-      border-color: rgba(16, 185, 129, 0.42);
-      background: rgba(16, 185, 129, 0.12);
-      color: #059669;
-    }
-    body.app-dark .yj-ach-pay-btn.done {
-      color: #34d399;
     }
     .yj-ach-scroll {
       flex: 1;
@@ -558,9 +534,9 @@ export class AchievementsView {
       summary.totalCount > 0 ? Math.round((summary.unlockedCount / summary.totalCount) * 100) : 0;
     const nextHint = summary.rank.nextRank
       ? `距「${summary.rank.nextRank.title}」还差 ${Math.max(0, summary.rank.nextRank.minPoints - summary.earnedPoints)} 点`
-      : '已达成最高声望境界';
-    const payTested = summary.metrics.flags.triedToPayEasterEgg;
-    const equippedTitle = profile.equippedTitle?.trim() || '';
+      : '已达成最高阅读境界';
+    const rawEquipped = profile.equippedTitle?.trim() || '';
+    const equippedTitle = isValidAchievementTitle(rawEquipped) ? rawEquipped : '';
 
     const catPillsHtml = [
       `<button type="button" class="yj-ach-cat-pill ${this.activeCategory === 'all' ? 'active' : ''}" data-cat="all">全部 (${summary.unlockedCount}/${summary.totalCount})</button>`,
@@ -580,9 +556,7 @@ export class AchievementsView {
       <div class="yj-ach-topbar">
         <button type="button" class="yj-ach-back-btn" id="yj-ach-back">‹ 返回</button>
         <div class="yj-ach-top-title">🏆 成就与勋章</div>
-        <button type="button" class="yj-ach-pay-btn ${payTested ? 'done' : ''}" id="yj-ach-pay-btn">
-          ${payTested ? '👑 零氪认证' : '💎 试试充值'}
-        </button>
+        <div style="min-width:56px;" aria-hidden="true"></div>
       </div>
 
       <div class="yj-ach-scroll">
@@ -631,9 +605,6 @@ export class AchievementsView {
     `;
 
     this.shellEl.querySelector('#yj-ach-back')?.addEventListener('click', () => this.close());
-    this.shellEl.querySelector('#yj-ach-pay-btn')?.addEventListener('click', () => {
-      void this.handlePayEasterEgg();
-    });
     this.shellEl.querySelector('#yj-ach-title-picker-btn')?.addEventListener('click', () => {
       this.openTitlePickerSheet();
     });
@@ -730,17 +701,6 @@ export class AchievementsView {
         </div>
       </div>
     `;
-  }
-
-  private async handlePayEasterEgg(): Promise<void> {
-    const alreadyTried = Boolean(this.summary?.metrics.flags.triedToPayEasterEgg);
-    await recordAchievementAction('triedToPayEasterEgg');
-    await this.refreshAndRender();
-    this.showToast(
-      alreadyTried
-        ? '真的不能充钱，再点也不会出 648 礼包的！👑'
-        : '想充钱？门都没有！本地离线免费玩到老！'
-    );
   }
 
   private async equipTitle(nextTitle?: string): Promise<void> {

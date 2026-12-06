@@ -20,7 +20,7 @@ import {
   saveUserProfile,
 } from '../services/db';
 import { getProgressBucket } from '../services/bookClassifier';
-import { AchievementSummary, loadAchievementSummary } from '../services/achievements';
+import { AchievementSummary, isValidAchievementTitle, loadAchievementSummary } from '../services/achievements';
 
 export interface ProfileCallbacks {
   onOpenReadingStats: () => void;
@@ -554,7 +554,8 @@ export class ProfileView {
 
     const avatarChar = (this.profile.avatarText || this.profile.nickname || '阅').trim().slice(0, 1) || '阅';
     const nickname = (this.profile.nickname || '阅见读者').trim() || '阅见读者';
-    const equippedTitle = (this.profile.equippedTitle || '').trim();
+    const rawTitle = (this.profile.equippedTitle || '').trim();
+    const equippedTitle = isValidAchievementTitle(rawTitle) ? rawTitle : '';
     const achSummary = this.achievementSummary;
     const achUnlocked = achSummary?.unlockedCount ?? 0;
     const achTotal = achSummary?.totalCount ?? 0;

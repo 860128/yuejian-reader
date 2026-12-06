@@ -74,7 +74,8 @@ export interface AchievementEventFlags {
   earlyBirdReadDays: number;
   lastMidnightDateKey?: string;
   lastEarlyBirdDateKey?: string;
-  triedToPayEasterEgg: boolean;
+  weekendReadDays: number;
+  lastWeekendDateKey?: string;
   dailyUniqueBooksMax: number;
   dailyOpenedDateKey?: string;
   dailyOpenedBookIds?: string[];
