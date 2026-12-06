@@ -18,9 +18,9 @@ import {
 } from '../services/db';
 import { ReadingTracker } from '../services/readingTracker';
 import { estimateWordCount } from '../services/bookClassifier';
-import { isLanClientActive, pushStateToPhone } from '../services/lanSync';
+import { isLanClientActive, pullStateFromPhone, pushStateToPhone } from '../services/lanSync';
 import { recordAchievementAction, syncAndCheckAchievements } from '../services/achievements';
-import { loadBookFile, setNativeSelectionMenuSuppressed } from '../services/nativeBridge';
+import { isNativeAndroid, loadBookFile, setNativeSelectionMenuSuppressed } from '../services/nativeBridge';
 import { FoliateEngine, RelocateInfo, SelectionInfo, TocItem } from '../reader/FoliateEngine';
 import {
   formatProgressDisplay,
@@ -219,7 +219,25 @@ export class ReaderView {
     try {
       const blob = await getBookBlob(this.book.id);
       if (this.isClosed) return;
-      const file = await loadBookFile(this.book, blob);
+      let file: File;
+      try {
+        file = await loadBookFile(this.book, blob);
+      } catch (loadErr) {
+        const msg = (loadErr as Error)?.message || '';
+        if (!isNativeAndroid() && isLanClientActive() && msg.includes('HTTP 404')) {
+          const synced = await pullStateFromPhone();
+          if (this.isClosed) return;
+          const refreshed = await getBook(this.book.id);
+          if (synced && refreshed && refreshed.nativePath && refreshed.nativePath !== this.book.nativePath) {
+            this.book = refreshed;
+            file = await loadBookFile(this.book, blob);
+          } else {
+            throw loadErr;
+          }
+        } else {
+          throw loadErr;
+        }
+      }
       if (this.isClosed) return;
 
       await this.engine.openFile(file, this.book, this.settings);
@@ -299,7 +317,20 @@ export class ReaderView {
           <button id="yj-err-back" class="yj-small-btn">返回书架</button>
         </div>
       </div>`;
-      this.viewportEl.querySelector('#yj-err-retry')?.addEventListener('click', () => void this.mount());
+      this.viewportEl.querySelector('#yj-err-retry')?.addEventListener('click', () => {
+        void (async () => {
+          if (isLanClientActive()) {
+            await pullStateFromPhone();
+          }
+          const latest = await getBook(this.book.id);
+          if (latest) {
+            this.book = latest;
+          }
+          if (!this.isClosed) {
+            void this.mount();
+          }
+        })();
+      });
       this.viewportEl.querySelector('#yj-err-back')?.addEventListener('click', () => this.close());
     }
   }

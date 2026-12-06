@@ -138,7 +138,7 @@ export async function pullStateFromPhone(): Promise<boolean> {
       return false;
     }
     const text = await res.text();
-    await mergeLanSyncStateJson(text);
+    await mergeLanSyncStateJson(text, { preferRemoteNativePath: true });
     await pullCoversFromPhoneIfNeeded();
     lanConnected = true;
     lanLastSyncedAt = Date.now();

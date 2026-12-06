@@ -1,6 +1,6 @@
 import { BookRecord, BookFormat } from '../types/models';
 import { getAllBooks, getAnnotationsByBook, saveBook, saveBookBlob } from './db';
-import { deleteNativeBookFile } from './nativeBridge';
+import { deleteNativeBookFile, isNativeAndroid } from './nativeBridge';
 import { makeTxtBook } from './txtBookAdapter';
 import {
   classifyBook,
@@ -371,15 +371,26 @@ export async function ingestBookFile(opts: {
         normMetaKey(b.title) === normMetaKey(title)
     );
   if (existingActive) {
-    if (nativePath && existingActive.nativePath && existingActive.nativePath !== nativePath) {
+    let result = existingActive;
+    const hasDifferentNewPath = Boolean(
+      nativePath && existingActive.nativePath && existingActive.nativePath !== nativePath
+    );
+    if (hasDifferentNewPath && isNativeAndroid()) {
       await deleteNativeBookFile(nativePath).catch(() => {});
     }
-    let result = existingActive;
-    if (!existingActive.contentHash || (nativePath && !existingActive.nativePath)) {
+    const nextNativePath =
+      !isNativeAndroid() && nativePath
+        ? nativePath
+        : existingActive.nativePath || nativePath;
+    if (
+      !existingActive.contentHash ||
+      (nativePath && !existingActive.nativePath) ||
+      (!isNativeAndroid() && nativePath && nextNativePath !== existingActive.nativePath)
+    ) {
       result = {
         ...existingActive,
         contentHash: existingActive.contentHash || contentHash,
-        nativePath: existingActive.nativePath || nativePath,
+        nativePath: nextNativePath,
       };
       await saveBook(result);
     }

@@ -1273,17 +1273,29 @@ function bookFreshness(book: Partial<BookRecord>): number {
   );
 }
 
-export function mergeBookPair(local: BookRecord, remote: BookRecord): BookRecord {
+export function mergeBookPair(
+  local: BookRecord,
+  remote: BookRecord,
+  opts?: { preferRemoteNativePath?: boolean }
+): BookRecord {
   const remoteFresher = bookFreshness(remote) > bookFreshness(local);
   const primary = remoteFresher ? remote : local;
   const secondary = remoteFresher ? local : remote;
 
   const isRemoved = Boolean(primary.isRemoved);
+  const fileKept = isRemoved ? (primary.fileKept ?? secondary.fileKept) : undefined;
+  const resolvedNativePath =
+    isRemoved && !fileKept
+      ? undefined
+      : opts?.preferRemoteNativePath
+        ? remote.nativePath || local.nativePath
+        : local.nativePath || remote.nativePath;
+
   return {
     ...secondary,
     ...primary,
     id: local.id,
-    nativePath: local.nativePath || remote.nativePath,
+    nativePath: resolvedNativePath,
     coverDataUrl: local.coverDataUrl || remote.coverDataUrl,
     wordCount:
       isMangaBook({
@@ -1299,7 +1311,7 @@ export function mergeBookPair(local: BookRecord, remote: BookRecord): BookRecord
     lastReadAt: Math.max(local.lastReadAt || 0, remote.lastReadAt || 0),
     isRemoved,
     removedAt: isRemoved ? primary.removedAt ?? secondary.removedAt : undefined,
-    fileKept: isRemoved ? (primary.fileKept ?? secondary.fileKept) : undefined,
+    fileKept,
     contentHash: local.contentHash || remote.contentHash,
   };
 }
@@ -1416,7 +1428,8 @@ export async function applyLanSyncCoversJson(jsonStr: string): Promise<number> {
 }
 
 export async function mergeLanSyncStateJson(
-  jsonStr: string
+  jsonStr: string,
+  opts?: { preferRemoteNativePath?: boolean }
 ): Promise<{ booksMerged: number; annotationsMerged: number; logsMerged: number }> {
   let parsed: unknown;
   try {
@@ -1550,7 +1563,11 @@ export async function mergeLanSyncStateJson(
       if (matchedLocalId) {
         remoteToLocalBookId.set(normalizedRemote.id, matchedLocalId);
         const existingLocal = bookMap.get(matchedLocalId)!;
-        bookMap.set(matchedLocalId, mergeBookPair(existingLocal, normalizedRemote));
+        const mergedBook = mergeBookPair(existingLocal, normalizedRemote, opts);
+        bookMap.set(matchedLocalId, mergedBook);
+        if (mergedBook.nativePath) {
+          pathToBookId.set(mergedBook.nativePath, matchedLocalId);
+        }
       } else {
         remoteToLocalBookId.set(normalizedRemote.id, normalizedRemote.id);
         bookMap.set(normalizedRemote.id, normalizedRemote);
