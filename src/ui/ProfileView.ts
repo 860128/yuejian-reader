@@ -20,9 +20,11 @@ import {
   saveUserProfile,
 } from '../services/db';
 import { getProgressBucket } from '../services/bookClassifier';
+import { AchievementSummary, loadAchievementSummary } from '../services/achievements';
 
 export interface ProfileCallbacks {
   onOpenReadingStats: () => void;
+  onOpenAchievements: () => void;
   onOpenReadingBooks: () => void;
   onOpenFinishedBooks: () => void;
   onOpenNotes: () => void;
@@ -183,6 +185,30 @@ function ensureProfileStyles(): void {
     .yj-profile-circle-icon.purple {
       background: rgba(139, 92, 246, 0.13);
       color: #8B5CF6;
+    }
+    .yj-profile-circle-icon.gold {
+      background: rgba(245, 158, 11, 0.15);
+      color: #D97706;
+    }
+    .yj-profile-title-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      color: #D97706;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    body.app-dark .yj-profile-title-badge {
+      color: #FBBF24;
+    }
+    .yj-profile-ach-icons {
+      font-size: 15px;
+      letter-spacing: 2px;
+      line-height: 1.25;
     }
     .yj-profile-main-title {
       font-size: 16px;
@@ -459,6 +485,7 @@ export class ProfileView {
     joinedAt: Date.now(),
   };
   private settings: ReaderSettings | null = null;
+  private achievementSummary: AchievementSummary | null = null;
   private activeSheetEl: HTMLElement | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -474,13 +501,14 @@ export class ProfileView {
 
   public async refreshAndRender(): Promise<void> {
     ensureProfileStyles();
-    const [books, annotations, shelves, logs, profile, settings] = await Promise.all([
+    const [books, annotations, shelves, logs, profile, settings, achievementSummary] = await Promise.all([
       getAllBooks({ includeRemoved: true }),
       getAllAnnotations(),
       getAllShelves(),
       getAllReadingLogs(),
       getUserProfile(),
       getReaderSettings(),
+      loadAchievementSummary(),
     ]);
     this.books = books;
     this.annotations = annotations;
@@ -488,6 +516,7 @@ export class ProfileView {
     this.logs = logs;
     this.profile = profile;
     this.settings = settings;
+    this.achievementSummary = achievementSummary;
     this.render();
   }
 
@@ -525,6 +554,17 @@ export class ProfileView {
 
     const avatarChar = (this.profile.avatarText || this.profile.nickname || '阅').trim().slice(0, 1) || '阅';
     const nickname = (this.profile.nickname || '阅见读者').trim() || '阅见读者';
+    const equippedTitle = (this.profile.equippedTitle || '').trim();
+    const achSummary = this.achievementSummary;
+    const achUnlocked = achSummary?.unlockedCount ?? 0;
+    const achTotal = achSummary?.totalCount ?? 0;
+    const achPoints = achSummary?.earnedPoints ?? 0;
+    const achRankLabel = achSummary ? `Lv.${achSummary.rank.level} ${achSummary.rank.title}` : '离线私人书房';
+    const achIconsPreview = (achSummary?.items ?? [])
+      .filter((i) => i.unlocked)
+      .slice(0, 5)
+      .map((i) => i.icon)
+      .join('');
 
     const shell = document.createElement('div');
     shell.className = 'yj-profile-shell';
@@ -540,7 +580,10 @@ export class ProfileView {
             <span class="yj-profile-nickname-text">${escapeHtml(nickname)}</span>
             <span class="yj-profile-edit-hint">✎</span>
           </button>
-          <div class="yj-profile-tagline">离线私人书房 · 无限书架</div>
+          <div class="yj-profile-tagline" style="flex-wrap:wrap;">
+            ${equippedTitle ? `<span class="yj-profile-title-badge" id="yj-prof-equipped-title">🏅 〈${escapeHtml(equippedTitle)}〉</span>` : ''}
+            <span>${escapeHtml(achRankLabel)} · 离线私人书房</span>
+          </div>
         </div>
       </div>
 
@@ -558,6 +601,23 @@ export class ProfileView {
           <div>
             <div class="yj-profile-duration-total">${totalHours} 小时 ${remMinutes} 分钟</div>
             <div class="yj-profile-duration-month">本月 ${monthMins} 分钟</div>
+          </div>
+          <span class="yj-profile-chevron">›</span>
+        </div>
+      </div>
+
+      <div class="yj-profile-main-card" id="yj-prof-achievements-card" role="button" tabindex="0">
+        <div class="yj-profile-main-left">
+          <div class="yj-profile-circle-icon gold" style="font-size:21px;">🏆</div>
+          <div>
+            <div class="yj-profile-main-title">成就与勋章</div>
+            <div class="yj-profile-duration-month">${achPoints} 成就点 · ${escapeHtml(achRankLabel)}</div>
+          </div>
+        </div>
+        <div class="yj-profile-main-right">
+          <div>
+            <div class="yj-profile-ach-icons">${achIconsPreview || '🏅'}</div>
+            <div class="yj-profile-duration-month">已解锁 ${achUnlocked} / ${achTotal} 枚</div>
           </div>
           <span class="yj-profile-chevron">›</span>
         </div>
@@ -650,6 +710,16 @@ export class ProfileView {
       if (ke.key === 'Enter' || ke.key === ' ') {
         ke.preventDefault();
         this.callbacks.onOpenReadingStats();
+      }
+    });
+
+    const achCard = shell.querySelector('#yj-prof-achievements-card');
+    achCard?.addEventListener('click', () => this.callbacks.onOpenAchievements());
+    achCard?.addEventListener('keydown', (e) => {
+      const ke = e as KeyboardEvent;
+      if (ke.key === 'Enter' || ke.key === ' ') {
+        ke.preventDefault();
+        this.callbacks.onOpenAchievements();
       }
     });
 

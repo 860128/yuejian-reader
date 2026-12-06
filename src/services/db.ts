@@ -1,4 +1,6 @@
 import {
+  AchievementEventFlags,
+  AchievementState,
   BookRecord,
   ShelfGroup,
   AnnotationItem,
@@ -555,6 +557,7 @@ export async function getUserProfile(): Promise<UserProfile> {
           nickname: val.nickname || '书友',
           avatarText: val.avatarText || '阅',
           joinedAt: typeof val.joinedAt === 'number' ? val.joinedAt : Date.now(),
+          equippedTitle: typeof val.equippedTitle === 'string' && val.equippedTitle.trim() ? val.equippedTitle.trim() : undefined,
         });
       } else {
         resolve(undefined);
@@ -580,6 +583,96 @@ export async function saveUserProfile(profile: UserProfile): Promise<void> {
     const tx = db.transaction('settings', 'readwrite');
     const store = tx.objectStore('settings');
     const req = store.put({ key: 'profile', value: profile });
+    req.onsuccess = () => {
+      notifyDbMutated();
+      resolve();
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
+// Achievements State (v2.2.0)
+export const DEFAULT_ACHIEVEMENT_FLAGS: AchievementEventFlags = {
+  spreadUsedCount: 0,
+  zoomUsedCount: 0,
+  searchUsedCount: 0,
+  darkModeReadCount: 0,
+  lanOrWifiUsedCount: 0,
+  softRemovedCount: 0,
+  midnightReadDays: 0,
+  earlyBirdReadDays: 0,
+  triedToPayEasterEgg: false,
+  dailyUniqueBooksMax: 0,
+  dailyOpenedBookIds: [],
+};
+
+export function normalizeAchievementState(raw: unknown): AchievementState {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {
+      initialized: false,
+      unlockedAt: {},
+      flags: { ...DEFAULT_ACHIEVEMENT_FLAGS, dailyOpenedBookIds: [] },
+    };
+  }
+  const obj = raw as Partial<AchievementState>;
+  const rawUnlocked =
+    obj.unlockedAt && typeof obj.unlockedAt === 'object' && !Array.isArray(obj.unlockedAt)
+      ? (obj.unlockedAt as Record<string, unknown>)
+      : {};
+  const unlockedAt: Record<string, number> = {};
+  for (const [k, v] of Object.entries(rawUnlocked)) {
+    if (typeof k === 'string' && typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      unlockedAt[k] = v;
+    }
+  }
+  const f = (obj.flags && typeof obj.flags === 'object' && !Array.isArray(obj.flags)
+    ? obj.flags
+    : {}) as Partial<AchievementEventFlags>;
+  const num = (v: unknown): number =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+
+  return {
+    initialized: Boolean(obj.initialized),
+    unlockedAt,
+    flags: {
+      spreadUsedCount: num(f.spreadUsedCount),
+      zoomUsedCount: num(f.zoomUsedCount),
+      searchUsedCount: num(f.searchUsedCount),
+      darkModeReadCount: num(f.darkModeReadCount),
+      lanOrWifiUsedCount: num(f.lanOrWifiUsedCount),
+      softRemovedCount: num(f.softRemovedCount),
+      midnightReadDays: num(f.midnightReadDays),
+      earlyBirdReadDays: num(f.earlyBirdReadDays),
+      lastMidnightDateKey: typeof f.lastMidnightDateKey === 'string' ? f.lastMidnightDateKey : undefined,
+      lastEarlyBirdDateKey: typeof f.lastEarlyBirdDateKey === 'string' ? f.lastEarlyBirdDateKey : undefined,
+      triedToPayEasterEgg: Boolean(f.triedToPayEasterEgg),
+      dailyUniqueBooksMax: num(f.dailyUniqueBooksMax),
+      dailyOpenedDateKey: typeof f.dailyOpenedDateKey === 'string' ? f.dailyOpenedDateKey : undefined,
+      dailyOpenedBookIds: Array.isArray(f.dailyOpenedBookIds)
+        ? f.dailyOpenedBookIds.filter((id): id is string => typeof id === 'string')
+        : [],
+    },
+  };
+}
+
+export async function getAchievementState(): Promise<AchievementState> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('settings', 'readonly');
+    const store = tx.objectStore('settings');
+    const req = store.get('achievements');
+    req.onsuccess = () => resolve(normalizeAchievementState(req.result?.value));
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function saveAchievementState(state: AchievementState): Promise<void> {
+  const normalized = normalizeAchievementState(state);
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('settings', 'readwrite');
+    const store = tx.objectStore('settings');
+    const req = store.put({ key: 'achievements', value: normalized });
     req.onsuccess = () => {
       notifyDbMutated();
       resolve();
@@ -743,6 +836,7 @@ export async function exportBackupJson(): Promise<string> {
   const readingLogs = await getAllReadingLogs();
   const settings = await getReaderSettings();
   const profile = await getUserProfile();
+  const achievements = await getAchievementState();
 
   const backup = {
     version: 2,
@@ -753,6 +847,7 @@ export async function exportBackupJson(): Promise<string> {
     readingLogs,
     settings,
     profile,
+    achievements,
   };
   return JSON.stringify(backup, null, 2);
 }
@@ -778,6 +873,7 @@ export async function importBackupJson(
     readingLogs?: unknown;
     settings?: unknown;
     profile?: unknown;
+    achievements?: unknown;
   };
 
   const rawBooks = Array.isArray(data.books) ? data.books : [];
@@ -941,7 +1037,18 @@ export async function importBackupJson(
           nickname: typeof p.nickname === 'string' && p.nickname.trim() ? p.nickname : '书友',
           avatarText: typeof p.avatarText === 'string' && p.avatarText.trim() ? p.avatarText : '阅',
           joinedAt: typeof p.joinedAt === 'number' ? p.joinedAt : Date.now(),
+          equippedTitle:
+            typeof p.equippedTitle === 'string' && p.equippedTitle.trim()
+              ? p.equippedTitle.trim()
+              : undefined,
         } satisfies UserProfile,
+      });
+    }
+
+    if (data.achievements && typeof data.achievements === 'object' && !Array.isArray(data.achievements)) {
+      settingsStore.put({
+        key: 'achievements',
+        value: normalizeAchievementState(data.achievements),
       });
     }
   });
@@ -1016,12 +1123,13 @@ export function mergeAnnotationPair(local: AnnotationItem, remote: AnnotationIte
 }
 
 export async function exportLanSyncStateJson(): Promise<string> {
-  const [books, shelves, annotations, readingLogs, profile] = await Promise.all([
+  const [books, shelves, annotations, readingLogs, profile, achievements] = await Promise.all([
     getAllBooks({ includeRemoved: true }),
     getAllShelves(),
     getAllAnnotations(),
     getAllReadingLogs(),
     getUserProfile(),
+    getAchievementState(),
   ]);
 
   return JSON.stringify({
@@ -1033,6 +1141,7 @@ export async function exportLanSyncStateJson(): Promise<string> {
     deletedAnnotationIds: getDeletedAnnotationIds(),
     readingLogs,
     profile,
+    achievements,
   });
 }
 
@@ -1058,6 +1167,7 @@ export async function mergeLanSyncStateJson(
     deletedAnnotationIds?: unknown;
     readingLogs?: unknown;
     profile?: unknown;
+    achievements?: unknown;
   };
   if (data.empty) {
     return { booksMerged: 0, annotationsMerged: 0, logsMerged: 0 };
@@ -1075,12 +1185,13 @@ export async function mergeLanSyncStateJson(
 
   suppressMutateNotify = true;
   try {
-    const [localBooks, localShelves, localAnns, localLogs, localProfile] = await Promise.all([
+    const [localBooks, localShelves, localAnns, localLogs, localProfile, localAchievements] = await Promise.all([
       getAllBooks({ includeRemoved: true }),
       getAllShelves(),
       getAllAnnotations(),
       getAllReadingLogs(),
       getUserProfile(),
+      getAchievementState(),
     ]);
 
     const bookMap = new Map<string, BookRecord>();
@@ -1304,6 +1415,8 @@ export async function mergeLanSyncStateJson(
       const rp = data.profile as Partial<UserProfile>;
       const remoteNick = typeof rp.nickname === 'string' && rp.nickname.trim() ? rp.nickname.trim() : '';
       const remoteAvatar = typeof rp.avatarText === 'string' && rp.avatarText.trim() ? rp.avatarText.trim() : '';
+      const remoteTitle =
+        typeof rp.equippedTitle === 'string' && rp.equippedTitle.trim() ? rp.equippedTitle.trim() : undefined;
       mergedProfile = {
         nickname:
           localProfile.nickname && localProfile.nickname !== '书友'
@@ -1317,6 +1430,40 @@ export async function mergeLanSyncStateJson(
           localProfile.joinedAt || Date.now(),
           typeof rp.joinedAt === 'number' ? rp.joinedAt : Date.now()
         ),
+        equippedTitle: localProfile.equippedTitle || remoteTitle,
+      };
+    }
+
+    let mergedAchievements: AchievementState | null = null;
+    if (data.achievements && typeof data.achievements === 'object' && !Array.isArray(data.achievements)) {
+      const ra = normalizeAchievementState(data.achievements);
+      const mergedUnlocked: Record<string, number> = { ...localAchievements.unlockedAt };
+      for (const [id, ts] of Object.entries(ra.unlockedAt)) {
+        mergedUnlocked[id] = mergedUnlocked[id] ? Math.min(mergedUnlocked[id], ts) : ts;
+      }
+      const lf = localAchievements.flags;
+      const rf = ra.flags;
+      mergedAchievements = {
+        initialized: localAchievements.initialized || ra.initialized,
+        unlockedAt: mergedUnlocked,
+        flags: {
+          spreadUsedCount: Math.max(lf.spreadUsedCount, rf.spreadUsedCount),
+          zoomUsedCount: Math.max(lf.zoomUsedCount, rf.zoomUsedCount),
+          searchUsedCount: Math.max(lf.searchUsedCount, rf.searchUsedCount),
+          darkModeReadCount: Math.max(lf.darkModeReadCount, rf.darkModeReadCount),
+          lanOrWifiUsedCount: Math.max(lf.lanOrWifiUsedCount, rf.lanOrWifiUsedCount),
+          softRemovedCount: Math.max(lf.softRemovedCount, rf.softRemovedCount),
+          midnightReadDays: Math.max(lf.midnightReadDays, rf.midnightReadDays),
+          earlyBirdReadDays: Math.max(lf.earlyBirdReadDays, rf.earlyBirdReadDays),
+          lastMidnightDateKey: lf.lastMidnightDateKey || rf.lastMidnightDateKey,
+          lastEarlyBirdDateKey: lf.lastEarlyBirdDateKey || rf.lastEarlyBirdDateKey,
+          triedToPayEasterEgg: lf.triedToPayEasterEgg || rf.triedToPayEasterEgg,
+          dailyUniqueBooksMax: Math.max(lf.dailyUniqueBooksMax, rf.dailyUniqueBooksMax),
+          dailyOpenedDateKey: lf.dailyOpenedDateKey || rf.dailyOpenedDateKey,
+          dailyOpenedBookIds: Array.from(
+            new Set([...(lf.dailyOpenedBookIds || []), ...(rf.dailyOpenedBookIds || [])])
+          ),
+        },
       };
     }
 
@@ -1354,6 +1501,9 @@ export async function mergeLanSyncStateJson(
 
       if (mergedProfile) {
         tx.objectStore('settings').put({ key: 'profile', value: mergedProfile });
+      }
+      if (mergedAchievements) {
+        tx.objectStore('settings').put({ key: 'achievements', value: mergedAchievements });
       }
     });
 

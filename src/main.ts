@@ -47,7 +47,9 @@ import { WifiTransferModal } from './ui/WifiTransferModal';
 import { GlobalSearchModal } from './ui/GlobalSearchModal';
 import { ProfileView } from './ui/ProfileView';
 import { ReadingStatsView } from './ui/ReadingStatsView';
+import { AchievementsView } from './ui/AchievementsView';
 import { ReaderView } from './ui/ReaderView';
+import { recordAchievementAction, syncAndCheckAchievements } from './services/achievements';
 
 type ActiveTab = 'shelf' | 'notes' | 'stats';
 
@@ -62,6 +64,7 @@ class YueJianApp {
   private notesHubView: NotesHubView | null = null;
   private profileView: ProfileView | null = null;
   private activeStatsView: ReadingStatsView | null = null;
+  private activeAchievementsView: AchievementsView | null = null;
   private activeReader: ReaderView | null = null;
   private activeWifiModal: WifiTransferModal | null = null;
   private activeSearchModal: GlobalSearchModal | null = null;
@@ -101,6 +104,7 @@ class YueJianApp {
 
     await seedSampleBooksIfNeeded();
     await backfillBooksV2Metadata();
+    await syncAndCheckAchievements({ silent: true });
     await this.syncAppTheme();
 
     if (isNativeAndroid()) {
@@ -134,6 +138,7 @@ class YueJianApp {
         if (isLan) {
           this.mountLanClientBar();
           this.bindPcLanClientSync();
+          void recordAchievementAction('lanOrWifiUsed');
           void pullStateFromPhone().then((pulled) => {
             if (pulled) void this.refreshCurrentTabView();
           });
@@ -468,6 +473,7 @@ class YueJianApp {
           onDeleteBook: async (book, opts) => {
             const keepFile = Boolean(opts?.keepFile);
             await deleteBook(book.id, { keepNotes: true, keepFile });
+            void recordAchievementAction('softRemoved');
             if (!keepFile) {
               await deleteNativeBookFile(book.nativePath);
               this.showToast(`已删除《${book.title}》应用内本地副本，笔记与统计已保留`);
@@ -497,6 +503,7 @@ class YueJianApp {
     } else {
       this.profileView = new ProfileView(this.mainEl, {
         onOpenReadingStats: () => this.openReadingStats(),
+        onOpenAchievements: () => this.openAchievementsView(),
         onOpenReadingBooks: () => {
           void this.jumpToBookshelfFilter('progress', 'reading-active', '在读书籍');
         },
@@ -551,8 +558,30 @@ class YueJianApp {
         this.activeStatsView = null;
         void this.jumpToBookshelfFilter('progress', 'finished', '已读完');
       },
+      onOpenAchievements: () => this.openAchievementsView(),
     });
     void this.activeStatsView.mount();
+  }
+
+  private openAchievementsView(): void {
+    if (this.activeAchievementsView?.isOpen()) return;
+    this.activeAchievementsView = new AchievementsView(this.modalHostEl, {
+      onClose: () => {
+        this.activeAchievementsView = null;
+        if (this.activeStatsView?.isOpen()) {
+          void this.activeStatsView.mount();
+        }
+        if (this.activeTab === 'stats') {
+          void this.profileView?.refreshAndRender();
+        }
+      },
+      onProfileUpdated: () => {
+        if (this.activeTab === 'stats') {
+          void this.profileView?.refreshAndRender();
+        }
+      },
+    });
+    void this.activeAchievementsView.mount();
   }
 
   private async handleImportLocal(): Promise<void> {
@@ -653,6 +682,7 @@ class YueJianApp {
         this.setLanServerRunning(running);
         if (running) {
           void syncPhoneSnapshotToNative();
+          void recordAchievementAction('lanOrWifiUsed');
         }
       },
       onSyncPulled: () => this.refreshCurrentTabView(),
@@ -674,6 +704,7 @@ class YueJianApp {
 
   private openGlobalSearch(initialQuery?: string): void {
     if (this.activeSearchModal) return;
+    void recordAchievementAction('searchUsed');
     this.activeSearchModal = new GlobalSearchModal(this.modalHostEl, {
       initialQuery,
       onJumpToHit: (book, hit, query) => {
@@ -723,6 +754,11 @@ class YueJianApp {
   private bindAndroidBackButton(): void {
     if (!isNativeAndroid()) return;
     void CapApp.addListener('backButton', () => {
+      if (this.activeAchievementsView?.isOpen()) {
+        this.activeAchievementsView.close();
+        this.activeAchievementsView = null;
+        return;
+      }
       if (this.activeStatsView?.isOpen()) {
         this.activeStatsView.close();
         this.activeStatsView = null;

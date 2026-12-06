@@ -1,16 +1,25 @@
 import type {
+  AchievementState,
   AnnotationItem,
   BookRecord,
   ReadingDailyLog,
+  ShelfGroup,
   UserProfile,
 } from '../types/models';
 import {
+  getAchievementState,
   getAllAnnotations,
   getAllBooks,
   getAllReadingLogs,
+  getAllShelves,
   getUserProfile,
 } from '../services/db';
 import { getProgressBucket } from '../services/bookClassifier';
+import {
+  AchievementSummary,
+  RARITY_META,
+  evaluateAchievements,
+} from '../services/achievements';
 
 type StatsTab = 'week' | 'month' | 'year' | 'total' | 'calendar';
 
@@ -26,19 +35,12 @@ interface WordCloudEntry {
   weight: number;
 }
 
-interface MedalDef {
-  id: string;
-  title: string;
-  desc: string;
-  icon: string;
-  unlocked: boolean;
-}
-
 export interface ReadingStatsCallbacks {
   onClose: () => void;
   onOpenBook?: (book: BookRecord) => void;
   onOpenNotes?: () => void;
   onOpenFinished?: () => void;
+  onOpenAchievements?: () => void;
 }
 
 const STATS_STYLE_ID = 'yj-stats-view-styles';
@@ -525,6 +527,8 @@ export class ReadingStatsView {
   private books: BookRecord[] = [];
   private logs: ReadingDailyLog[] = [];
   private annotations: AnnotationItem[] = [];
+  private shelves: ShelfGroup[] = [];
+  private achievementState: AchievementState | undefined = undefined;
   private profile: UserProfile = {
     nickname: '阅见读者',
     avatarText: '阅',
@@ -556,15 +560,19 @@ export class ReadingStatsView {
 
   public async mount(): Promise<void> {
     ensureStatsStyles();
-    const [books, logs, annotations, profile] = await Promise.all([
+    const [books, logs, annotations, shelves, achievementState, profile] = await Promise.all([
       getAllBooks({ includeRemoved: true }),
       getAllReadingLogs(),
       getAllAnnotations(),
+      getAllShelves(),
+      getAchievementState(),
       getUserProfile(),
     ]);
     this.books = books;
     this.logs = logs;
     this.annotations = annotations;
+    this.shelves = shelves;
+    this.achievementState = achievementState;
     this.profile = profile;
 
     this.close();
@@ -1473,55 +1481,61 @@ export class ReadingStatsView {
     return card;
   }
 
-  private computeMedals(): MedalDef[] {
-    const bookCount = this.books.length;
-    const finishedCount = this.books.filter((b) => b.isFinished || b.progress >= 0.98).length;
-    const totalNotes = this.annotations.reduce((s, a) => s + 1 + (a.thoughts?.length || 0), 0);
-    const logsSecs = this.logs.reduce((s, l) => s + (l.seconds || 0), 0);
-    const booksSecs = this.books.reduce((s, b) => s + (b.readingSeconds || 0), 0);
-    const totalSeconds = Math.max(logsSecs, booksSecs);
-    const mangaCount = this.books.filter((b) => b.format === 'cbz' || b.isMangaMode).length;
-
-    return [
-      { id: 'first_book', title: '初入书海', desc: '藏书 ≥ 1 本', icon: '🌱', unlocked: bookCount >= 1 },
-      { id: 'hundred_books', title: '破百藏书', desc: '藏书 ≥ 100 本', icon: '📚', unlocked: bookCount >= 100 },
-      { id: 'five_hundred', title: '突破五百', desc: '藏书 ≥ 501 本', icon: '🏛️', unlocked: bookCount >= 501 },
-      { id: 'ten_finished', title: '十卷读完', desc: '读完 ≥ 10 本', icon: '🏆', unlocked: finishedCount >= 10 },
-      { id: 'note_master', title: '笔记达人', desc: '笔记 ≥ 10 条', icon: '✍️', unlocked: totalNotes >= 10 },
-      { id: 'focus_10h', title: '专注十小时', desc: '阅读时长 ≥ 10h', icon: '⏱️', unlocked: totalSeconds >= 36000 },
-      { id: 'worm_100h', title: '百小时书虫', desc: '阅读时长 ≥ 100h', icon: '🦉', unlocked: totalSeconds >= 360000 },
-      { id: 'manga_pro', title: '漫画行家', desc: '收藏漫画 ≥ 1 本', icon: '🎨', unlocked: mangaCount >= 1 },
-    ];
+  private computeAchievementSummary(): AchievementSummary {
+    return evaluateAchievements({
+      books: this.books,
+      annotations: this.annotations,
+      logs: this.logs,
+      shelves: this.shelves,
+      state: this.achievementState,
+    });
   }
 
   private buildMedalsCard(): HTMLElement {
-    const medals = this.computeMedals();
-    const unlockedCount = medals.filter((m) => m.unlocked).length;
+    const summary = this.computeAchievementSummary();
+    const spotlight = [...summary.items]
+      .sort((a, b) => {
+        if (a.unlocked !== b.unlocked) return a.unlocked ? -1 : 1;
+        const roDiff = RARITY_META[b.rarity].order - RARITY_META[a.rarity].order;
+        if (roDiff !== 0) return roDiff;
+        return b.points - a.points;
+      })
+      .slice(0, 8);
 
     const card = document.createElement('div');
     card.className = 'yj-stats-card';
 
-    const pillsHtml = medals
-      .map(
-        (m) => `
-        <div class="yj-stats-medal-pill ${m.unlocked ? 'unlocked' : 'locked'}">
+    const pillsHtml = spotlight
+      .map((m) => {
+        const rarity = RARITY_META[m.rarity];
+        return `
+        <div class="yj-stats-medal-pill ${m.unlocked ? 'unlocked' : 'locked'}" style="${m.unlocked ? `border-color:${rarity.border};` : ''}">
           <div class="yj-stats-medal-icon">${m.icon}</div>
-          <div style="min-width:0;">
+          <div style="min-width:0; flex:1;">
             <div class="yj-stats-medal-name">${escapeHtml(m.title)}</div>
-            <div class="yj-stats-medal-desc">${escapeHtml(m.desc)}</div>
+            <div class="yj-stats-medal-desc">+${m.points}点 · ${escapeHtml(rarity.label)}</div>
           </div>
         </div>
-      `
-      )
+      `;
+      })
       .join('');
 
     card.innerHTML = `
       <div class="yj-stats-card-head">
-        <div class="yj-stats-card-title">获得勋章</div>
-        <div class="yj-stats-card-meta">共获得 ${unlockedCount} 枚勋章</div>
+        <div class="yj-stats-card-title">成就与勋章</div>
+        <div class="yj-stats-card-meta">${summary.earnedPoints} 成就点 · ${summary.unlockedCount} / ${summary.totalCount} 枚</div>
       </div>
       <div class="yj-stats-medals-grid">${pillsHtml}</div>
+      ${
+        this.callbacks.onOpenAchievements
+          ? `<button type="button" id="yj-stats-open-achievements" style="width:100%; margin-top:12px; padding:10px 12px; border-radius:12px; border:1px solid var(--yj-border); background:var(--yj-bg); color:var(--yj-primary); font-size:13px; font-weight:700; cursor:pointer;">查看全部成就馆（${summary.totalCount} 项成就 · ${summary.unlockedTitles.length} 个称号） ›</button>`
+          : ''
+      }
     `;
+
+    card.querySelector('#yj-stats-open-achievements')?.addEventListener('click', () => {
+      this.callbacks.onOpenAchievements?.();
+    });
     return card;
   }
 
@@ -1575,20 +1589,22 @@ export class ReadingStatsView {
 
   private exportSummaryMarkdown(): void {
     const info = this.getFilteredPeriodData();
-    const medals = this.computeMedals().filter((m) => m.unlocked);
+    const summary = this.computeAchievementSummary();
+    const medals = summary.items.filter((m) => m.unlocked);
     const authors = this.computeAuthorWeights().slice(0, 8);
     const finishedBooks = this.books.filter((b) => b.isFinished || b.progress >= 0.98);
 
     const lines: string[] = [
       `# ${this.profile.nickname || '阅见读者'}的阅见阅读总结`,
       '',
+      `- **阅读境界**: Lv.${summary.rank.level} ${summary.rank.title} (${summary.rank.reputation})`,
       `- **统计周期**: ${info.subtitle}`,
       `- **阅读时长**: ${formatDurationPlain(info.totalSeconds)}`,
       `- **读过书籍**: ${info.readBookIds.size} 本`,
       `- **读完书籍**: ${info.finishedBookIds.size} 本`,
       `- **阅读天数**: ${info.activeDaysCount} 天`,
       `- **笔记与想法**: ${info.notesCount} 条`,
-      `- **获得勋章**: ${medals.length} 枚 (${medals.map((m) => m.title).join('、') || '暂无'})`,
+      `- **成就勋章**: ${medals.length}/${summary.totalCount} 枚 · ${summary.earnedPoints} 成就点 (${medals.map((m) => m.title).join('、') || '暂无'})`,
       '',
     ];
 

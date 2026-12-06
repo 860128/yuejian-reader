@@ -56,6 +56,34 @@ export interface UserProfile {
   nickname: string;
   avatarText: string;
   joinedAt: number;
+  equippedTitle?: string;
+}
+
+export type AchievementCategory = 'collection' | 'grind' | 'milestone' | 'manga_notes' | 'feats';
+
+export type AchievementRarity = 'uncommon' | 'rare' | 'epic' | 'legendary' | 'feat';
+
+export interface AchievementEventFlags {
+  spreadUsedCount: number;
+  zoomUsedCount: number;
+  searchUsedCount: number;
+  darkModeReadCount: number;
+  lanOrWifiUsedCount: number;
+  softRemovedCount: number;
+  midnightReadDays: number;
+  earlyBirdReadDays: number;
+  lastMidnightDateKey?: string;
+  lastEarlyBirdDateKey?: string;
+  triedToPayEasterEgg: boolean;
+  dailyUniqueBooksMax: number;
+  dailyOpenedDateKey?: string;
+  dailyOpenedBookIds?: string[];
+}
+
+export interface AchievementState {
+  initialized: boolean;
+  unlockedAt: Record<string, number>;
+  flags: AchievementEventFlags;
 }
 
 export interface ShelfGroup {

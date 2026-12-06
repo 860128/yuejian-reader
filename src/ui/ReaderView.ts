@@ -19,6 +19,7 @@ import {
 import { ReadingTracker } from '../services/readingTracker';
 import { estimateWordCount } from '../services/bookClassifier';
 import { isLanClientActive, pushStateToPhone } from '../services/lanSync';
+import { recordAchievementAction, syncAndCheckAchievements } from '../services/achievements';
 import { loadBookFile, setNativeSelectionMenuSuppressed } from '../services/nativeBridge';
 import { FoliateEngine, RelocateInfo, SelectionInfo, TocItem } from '../reader/FoliateEngine';
 import {
@@ -280,6 +281,10 @@ export class ReaderView {
 
       this.qidian.setAnnotations(this.annotations);
       this.updateFixedPageFab();
+      void recordAchievementAction('bookOpened', {
+        bookId: this.book.id,
+        isDark: this.settings.theme === 'dark' || Boolean(this.book.mangaBleed),
+      });
     } catch (e) {
       if (this.isClosed) return;
       this.viewportEl.style.display = '';
@@ -762,6 +767,9 @@ export class ReaderView {
       saveMediaZoom(this.mangaScroll ? 'scroll' : 'paged', applied);
     }
     this.updateZoomFab(applied, showBar);
+    if (showBar && Math.abs(applied - 1) > 0.02) {
+      void recordAchievementAction('zoomUsed');
+    }
     const sheetPctEl = document.getElementById('yj-m-zoom-pct');
     if (sheetPctEl) {
       sheetPctEl.textContent = `${Math.round(applied * 100)}%`;
@@ -1028,6 +1036,9 @@ export class ReaderView {
     this.finishBannerEl?.remove();
     this.finishBannerEl = null;
     this.refreshScrolledChapterNav();
+    if (next) {
+      void syncAndCheckAchievements();
+    }
   }
 
   private showFinishPromptBanner(): void {
@@ -1735,6 +1746,7 @@ export class ReaderView {
     if (openThoughtAfter) {
       this.openCommentDrawer(ann);
     }
+    void syncAndCheckAchievements();
   }
 
   private async openOrCreateParagraphComment(
@@ -1811,6 +1823,8 @@ export class ReaderView {
   private async openSpreadModal(defaultPair: 'prev' | 'next'): Promise<void> {
     const book = this.engine.view?.book as unknown as FoliateBookLike | undefined;
     if (!book || (book.sections?.length ?? 0) < 2) return;
+
+    void recordAchievementAction('spreadUsed');
 
     if (!this.spreadModal) {
       this.spreadModal = new MangaSpreadModal(document.body);
@@ -2079,6 +2093,7 @@ export class ReaderView {
         this.qidian.setAnnotations(this.annotations);
         this.updateFixedPageFab();
         renderPanel(currentAnn, false);
+        void syncAndCheckAchievements();
       };
 
       panel.querySelector('#yj-thought-send')?.addEventListener('click', () => void sendThought());
@@ -2530,6 +2545,7 @@ export class ReaderView {
   }
 
   private openSearchSheet(): void {
+    void recordAchievementAction('searchUsed');
     this.closeSheet();
     const backdrop = document.createElement('div');
     backdrop.className = 'yj-sheet-backdrop';
