@@ -2577,7 +2577,7 @@ export class ReaderView {
             <div style="display:flex; gap:6px;">
               ${(
                 [
-                  ['system', '系统'],
+                  ['system', '原书'],
                   ['songti', '宋体'],
                   ['kaiti', '楷体'],
                   ['hei', '黑体'],

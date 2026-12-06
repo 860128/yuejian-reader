@@ -271,9 +271,9 @@ class WifiTransferServer(
                 method == "GET" && (path == "/upload" || path == "/portal" || path == "/upload.html") -> servePortalHtml(output)
                 method == "GET" && path == "/api/ping" -> {
                     val ver = try {
-                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.2.8"
+                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.2.9"
                     } catch (_: Exception) {
-                        "2.2.8"
+                        "2.2.9"
                     }
                     sendJson(output, 200, "OK", """{"ok":true,"app":"YueJian","mode":"lan-host","version":"${jsonEscape(ver)}"}""")
                 }

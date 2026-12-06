@@ -220,9 +220,10 @@ function ensureHostFilterStyle(): void {
   document.head.appendChild(style);
 }
 
-function buildReflowableCss(settings: ReaderSettings): string {
+export function buildReflowableCss(settings: ReaderSettings): string {
   const palette = THEME_PALETTES[settings.theme] ?? THEME_PALETTES.light;
   const fontFamily = FONT_FAMILIES[settings.fontFamily] ?? FONT_FAMILIES.system;
+  const overrideBookFont = settings.fontFamily !== 'system';
   const isDark = settings.theme === 'dark';
   const navBorder = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.12)';
   const navMuted = isDark ? '#a1a1aa' : '#64748b';
@@ -236,10 +237,17 @@ function buildReflowableCss(settings: ReaderSettings): string {
       color: ${palette.color} !important;
       -webkit-text-size-adjust: 100%;
     }
+    ${
+      overrideBookFont
+        ? ''
+        : `:where(body) {
+      font-family: ${fontFamily};
+    }`
+    }
     body {
       background-color: ${palette.background} !important;
       color: ${palette.color} !important;
-      font-family: ${fontFamily} !important;
+      ${overrideBookFont ? `font-family: ${fontFamily} !important;` : ''}
       font-size: ${settings.fontSize}px !important;
       line-height: ${settings.lineHeight} !important;
       overflow-wrap: break-word;
@@ -247,7 +255,7 @@ function buildReflowableCss(settings: ReaderSettings): string {
     }
     p, li, blockquote, dd, dt {
       color: inherit !important;
-      font-family: inherit !important;
+      ${overrideBookFont ? 'font-family: inherit !important;' : ''}
       line-height: ${settings.lineHeight} !important;
     }
     p {
