@@ -13,6 +13,7 @@ export class ReadingTracker {
   private lastActivityAt = 0;
   private lastFlushAt = 0;
   private accumulatedMs = 0;
+  private sessionActiveMs = 0;
   private flushQueue: Promise<void> = Promise.resolve();
 
   private readonly onVisibilityChange = (): void => {
@@ -54,6 +55,7 @@ export class ReadingTracker {
     this.lastActivityAt = now;
     this.lastFlushAt = now;
     this.accumulatedMs = 0;
+    this.sessionActiveMs = 0;
 
     this.attachListeners();
     this.intervalId = setInterval(() => {
@@ -66,6 +68,11 @@ export class ReadingTracker {
     this.lastActivityAt = Date.now();
   }
 
+  getSessionActiveSeconds(): number {
+    this.collectElapsed();
+    return Math.floor(this.sessionActiveMs / 1000);
+  }
+
   async stop(): Promise<void> {
     this.collectElapsed();
 
@@ -74,6 +81,7 @@ export class ReadingTracker {
 
     this.bookId = null;
     this.accumulatedMs = 0;
+    this.sessionActiveMs = 0;
 
     if (this.intervalId !== null) {
       clearInterval(this.intervalId);
@@ -108,6 +116,7 @@ export class ReadingTracker {
     if (isVisible && isActive && this.lastTickAt > 0) {
       const step = Math.min(Math.max(0, now - this.lastTickAt), MAX_TICK_STEP_MS);
       this.accumulatedMs += step;
+      this.sessionActiveMs += step;
     }
 
     this.lastTickAt = now;

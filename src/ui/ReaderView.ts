@@ -39,6 +39,7 @@ import { MangaController } from '../reader/MangaController';
 import { FoliateBookLike, MangaScrollView } from '../reader/MangaScrollView';
 import { MangaSpreadModal } from '../reader/MangaSpreadModal';
 import { CurlPaperTheme, PageCurlEngine } from '../reader/PageCurlEngine';
+import { MilestoneThreshold, ReadingMilestoneTracker } from '../reader/readingMilestone';
 
 const HIGHLIGHT_HEX: Record<Exclude<HighlightColor, 'none'>, string> = {
   yellow: '#facc15',
@@ -95,6 +96,9 @@ export class ReaderView {
   private readingTracker: ReadingTracker;
   private finishPromptShown = false;
   private finishBannerEl: HTMLDivElement | null = null;
+  private milestoneTracker: ReadingMilestoneTracker | null = null;
+  private milestoneBannerEl: HTMLDivElement | null = null;
+  private milestoneBannerTimer: ReturnType<typeof setTimeout> | null = null;
 
   private shellEl!: HTMLDivElement;
   private stageEl!: HTMLDivElement;
@@ -284,6 +288,17 @@ export class ReaderView {
       }
       if (this.isClosed) return;
 
+      this.milestoneTracker = new ReadingMilestoneTracker({
+        bookId: this.book.id,
+        isFinished: Boolean(this.book.isFinished),
+        initialBookSeconds: this.book.readingSeconds || 0,
+        wordCount: this.book.wordCount || 0,
+        isMangaMode: Boolean(this.book.isMangaMode),
+        isPageBased:
+          this.engine.isFixedLayout() || Boolean(this.book.isMangaMode) || Boolean(this.mangaScroll),
+        sectionTotal: this.engine.getSectionCount(),
+      });
+
       if (this.initialJump?.searchQuery) {
         const q = this.initialJump.searchQuery;
         const matches = await this.engine.searchFast(q);
@@ -459,6 +474,7 @@ export class ReaderView {
       });
       slider.addEventListener('change', () => {
         this.isDraggingProgressSlider = false;
+        this.milestoneTracker?.markNonSequentialJump();
         const frac = Number(slider.value) / 1000;
         if (this.mangaScroll) {
           this.mangaScroll.goToFraction(frac);
@@ -469,6 +485,7 @@ export class ReaderView {
     }
 
     this.bottomHudEl.querySelector('#yj-rd-prev-sec')?.addEventListener('click', () => {
+      this.milestoneTracker?.markNonSequentialJump();
       const target = Math.max(0, this.currentRelocate.index - 1);
       if (this.mangaScroll) {
         this.mangaScroll.goTo(target);
@@ -477,6 +494,7 @@ export class ReaderView {
       }
     });
     this.bottomHudEl.querySelector('#yj-rd-next-sec')?.addEventListener('click', () => {
+      this.milestoneTracker?.markNonSequentialJump();
       const max = Math.max(0, this.engine.getSectionCount() - 1);
       const target = Math.min(max, this.currentRelocate.index + 1);
       if (this.mangaScroll) {
@@ -1037,6 +1055,15 @@ export class ReaderView {
       this.showFinishPromptBanner();
     }
 
+    const milestoneHit = this.milestoneTracker?.onRelocate({
+      fraction: info.fraction || 0,
+      activeSessionSeconds: this.readingTracker.getSessionActiveSeconds(),
+      sectionTotal: input.sectionTotal,
+    });
+    if (milestoneHit) {
+      this.showMilestoneEtaBanner(milestoneHit.milestone, milestoneHit.remainingLabel);
+    }
+
     if (this.saveProgressTimer) clearTimeout(this.saveProgressTimer);
     this.saveProgressTimer = setTimeout(() => {
       void (async () => {
@@ -1078,10 +1105,57 @@ export class ReaderView {
     }
     this.finishBannerEl?.remove();
     this.finishBannerEl = null;
+    this.clearMilestoneEtaBanner();
+    this.milestoneTracker?.setFinished(next);
+    if (next) {
+      this.clearMilestoneEtaBanner();
+    }
     this.refreshScrolledChapterNav();
     if (next) {
       void syncAndCheckAchievements();
     }
+  }
+
+  private clearMilestoneEtaBanner(): void {
+    if (this.milestoneBannerTimer) {
+      clearTimeout(this.milestoneBannerTimer);
+      this.milestoneBannerTimer = null;
+    }
+    this.milestoneBannerEl?.remove();
+    this.milestoneBannerEl = null;
+  }
+
+  private showMilestoneEtaBanner(milestone: MilestoneThreshold, remainingLabel: string): void {
+    if (this.finishBannerEl) return;
+    this.clearMilestoneEtaBanner();
+
+    const message =
+      milestone === 50
+        ? `📖 已读过半 · 按当前速度，预计还需 ${remainingLabel} 读完`
+        : `✨ 已读 80% · 即将收尾，预计还需 ${remainingLabel} 读完`;
+
+    const banner = document.createElement('div');
+    banner.style.cssText =
+      'position:absolute; top:calc(16px + env(safe-area-inset-top)); left:50%; transform:translateX(-50%); z-index:44; background:rgba(24,24,27,0.92); color:#fff; padding:8px 14px; border-radius:999px; display:flex; align-items:center; gap:10px; font-size:12px; box-shadow:0 6px 18px rgba(0,0,0,0.28); white-space:nowrap; max-width:calc(100% - 28px); transition:opacity 240ms ease;';
+    banner.innerHTML = `
+      <span style="overflow:hidden; text-overflow:ellipsis;">${escapeHtml(message)}</span>
+      <button id="yj-eta-dismiss-btn" aria-label="关闭提醒" style="background:none; color:#a1a1aa; border:none; font-size:14px; cursor:pointer; padding:0 2px; flex-shrink:0;">✕</button>
+    `;
+    banner.querySelector('#yj-eta-dismiss-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.clearMilestoneEtaBanner();
+    });
+    this.stageEl.appendChild(banner);
+    this.milestoneBannerEl = banner;
+    this.milestoneBannerTimer = setTimeout(() => {
+      if (this.milestoneBannerEl !== banner) return;
+      banner.style.opacity = '0';
+      this.milestoneBannerTimer = setTimeout(() => {
+        if (this.milestoneBannerEl === banner) {
+          this.clearMilestoneEtaBanner();
+        }
+      }, 260);
+    }, 6500);
   }
 
   private showFinishPromptBanner(): void {
@@ -1588,6 +1662,8 @@ export class ReaderView {
     const book = this.engine.view?.book as unknown as FoliateBookLike | undefined;
     if (!book || !Array.isArray(book.sections) || book.sections.length === 0) return;
 
+    this.milestoneTracker?.markNonSequentialJump();
+
     this.forceResetCurl();
     this.viewportEl.style.display = 'none';
 
@@ -1641,6 +1717,7 @@ export class ReaderView {
 
   private async exitMangaScrollMode(): Promise<void> {
     if (!this.mangaScroll) return;
+    this.milestoneTracker?.markNonSequentialJump();
     const savedIndex = this.mangaScroll.getCurrentIndex();
     this.mangaScroll.destroy();
     this.mangaScroll = null;
@@ -2261,6 +2338,7 @@ export class ReaderView {
             }
 
             row.onclick = () => {
+              this.milestoneTracker?.markNonSequentialJump();
               if (this.mangaScroll) {
                 const idx = this.engine.resolveTocHrefToSectionIndex(item);
                 this.mangaScroll.goTo(Math.max(0, idx));
@@ -2299,6 +2377,7 @@ export class ReaderView {
             `;
             itemEl.onclick = async () => {
               this.closeSheet();
+              this.milestoneTracker?.markNonSequentialJump();
               if (ann.cfi) {
                 const ok = await this.engine.goTo(ann.cfi);
                 if (!ok) await this.engine.goTo(ann.sectionIndex);
@@ -2766,6 +2845,7 @@ export class ReaderView {
   private jumpToSearchMatch(index: number): void {
     const len = this.activeSearchMatches.length;
     if (len === 0) return;
+    this.milestoneTracker?.markNonSequentialJump();
     this.activeSearchIndex = ((index % len) + len) % len;
     const hit = this.activeSearchMatches[this.activeSearchIndex];
     if (this.mangaScroll) {
@@ -2922,6 +3002,7 @@ export class ReaderView {
     }
     this.finishBannerEl?.remove();
     this.finishBannerEl = null;
+    this.clearMilestoneEtaBanner();
     for (const ctrl of this.docCurlAborts.values()) ctrl.abort();
     this.docCurlAborts.clear();
     this.curlSafetyAbort?.abort();
