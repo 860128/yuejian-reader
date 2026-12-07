@@ -285,11 +285,13 @@ class WifiTransferServer(
 
             val hostHeader = headers["host"]
             if (!isAllowedHostHeader(hostHeader)) {
+                if (method == "POST") drainSmallRequestBody(input, headers, socket)
                 sendJson(output, 403, "Forbidden", """{"ok":false,"error":"Invalid Host header"}""")
                 return
             }
 
             if (method == "POST" && !isSameOriginPost(headers, hostHeader!!)) {
+                drainSmallRequestBody(input, headers, socket)
                 sendJson(output, 403, "Forbidden", """{"ok":false,"error":"Cross-site request blocked"}""")
                 return
             }
@@ -310,9 +312,9 @@ class WifiTransferServer(
                 isRead && (path == "/upload" || path == "/portal" || path == "/upload.html") -> servePortalHtml(output, isHead)
                 isRead && path == "/api/ping" -> {
                     val ver = try {
-                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.2.13"
+                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.2.14"
                     } catch (_: Exception) {
-                        "2.2.13"
+                        "2.2.14"
                     }
                     sendJson(output, 200, "OK", """{"ok":true,"app":"YueJian","mode":"lan-host","version":"${jsonEscape(ver)}"}""", isHead)
                 }
@@ -320,8 +322,8 @@ class WifiTransferServer(
                 isRead && path == "/api/book-file" -> serveBookFile(output, query, headers, isHead)
                 isRead && path == "/api/sync/state" -> serveSyncState(output, isHead)
                 isRead && path == "/api/sync/covers" -> serveSyncCovers(output, query, headers, isHead)
-                method == "POST" && path == "/api/sync/push" -> handleSyncPush(input, output, headers)
-                method == "POST" && path == "/api/upload" -> handleUpload(input, output, query, headers)
+                method == "POST" && path == "/api/sync/push" -> handleSyncPush(input, output, headers, socket)
+                method == "POST" && path == "/api/upload" -> handleUpload(input, output, query, headers, socket)
                 isRead -> servePublicAsset(output, path.removePrefix("/"), isHead)
                 else -> sendJson(output, 404, "Not Found", """{"ok":false,"error":"Route not found"}""")
             }
@@ -330,6 +332,10 @@ class WifiTransferServer(
         } catch (e: Exception) {
             Log.e(TAG, "Error handling client request", e)
         } finally {
+            try {
+                socket.shutdownOutput()
+            } catch (_: Exception) {
+            }
             try {
                 socket.close()
             } catch (_: IOException) {
@@ -757,13 +763,37 @@ class WifiTransferServer(
         output.flush()
     }
 
+    private fun drainSmallRequestBody(
+        input: BufferedInputStream,
+        headers: Map<String, String>,
+        socket: Socket
+    ) {
+        val len = headers["content-length"]?.toLongOrNull() ?: return
+        if (len <= 0L) return
+        val toDrain = minOf(len, 65536L)
+        try {
+            socket.soTimeout = 500
+            val buf = ByteArray(4096)
+            var remaining = toDrain
+            while (remaining > 0L) {
+                val n = input.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                if (n <= 0) break
+                remaining -= n
+            }
+        } catch (_: Exception) {
+            // Best-effort drain only
+        }
+    }
+
     private fun handleSyncPush(
         input: BufferedInputStream,
         output: OutputStream,
-        headers: Map<String, String>
+        headers: Map<String, String>,
+        socket: Socket
     ) {
         val mediaType = headers["content-type"]?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT) ?: ""
         if (mediaType != "application/json") {
+            drainSmallRequestBody(input, headers, socket)
             sendJson(output, 415, "Unsupported Media Type", """{"ok":false,"error":"Content-Type must be application/json"}""")
             return
         }
@@ -808,6 +838,7 @@ class WifiTransferServer(
             return
         }
 
+        val incomingIds = HashSet<String>(booksArr.length())
         for (i in 0 until booksArr.length()) {
             val b = booksArr.optJSONObject(i)
             val id = b?.optString("id", "")?.trim() ?: ""
@@ -823,21 +854,32 @@ class WifiTransferServer(
                 sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Invalid book item at index $i"}""")
                 return
             }
+            incomingIds.add(id)
         }
 
         val encoded = jsonText.toByteArray(StandardCharsets.UTF_8)
         val wipeBlocked = synchronized(syncLock) {
-            val existingCount = if (booksArr.length() == 0 && syncStateFile.exists() && syncStateFile.isFile) {
+            val existingIds = HashSet<String>()
+            if (syncStateFile.exists() && syncStateFile.isFile) {
                 try {
-                    org.json.JSONObject(String(syncStateFile.readBytes(), StandardCharsets.UTF_8))
-                        .optJSONArray("books")?.length() ?: 0
+                    val prevArr = org.json.JSONObject(String(syncStateFile.readBytes(), StandardCharsets.UTF_8))
+                        .optJSONArray("books")
+                    if (prevArr != null) {
+                        for (i in 0 until prevArr.length()) {
+                            val pid = prevArr.optJSONObject(i)?.optString("id", "")?.trim() ?: ""
+                            if (pid.isNotEmpty()) existingIds.add(pid)
+                        }
+                    }
                 } catch (_: Exception) {
-                    0
+                    // ignore unreadable existing snapshot
                 }
-            } else {
-                0
             }
-            if (existingCount > 0 && booksArr.length() == 0) {
+            val missingExisting = existingIds.count { it !in incomingIds }
+            val suspiciousDrop =
+                (existingIds.isNotEmpty() && incomingIds.isEmpty()) ||
+                    (existingIds.size >= 5 &&
+                        (incomingIds.size * 10 < existingIds.size * 3 || missingExisting >= 5))
+            if (suspiciousDrop) {
                 true
             } else {
                 syncStateFile.parentFile?.mkdirs()
@@ -847,7 +889,7 @@ class WifiTransferServer(
             }
         }
         if (wipeBlocked) {
-            sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Refusing to overwrite non-empty library with empty books list"}""")
+            sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Refusing suspicious bulk library overwrite"}""")
             return
         }
 
@@ -907,10 +949,12 @@ class WifiTransferServer(
         input: BufferedInputStream,
         output: OutputStream,
         query: String,
-        headers: Map<String, String>
+        headers: Map<String, String>,
+        socket: Socket
     ) {
         val mediaType = headers["content-type"]?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT) ?: ""
         if (mediaType.isEmpty() || mediaType in SIMPLE_CORS_CONTENT_TYPES) {
+            drainSmallRequestBody(input, headers, socket)
             sendJson(output, 415, "Unsupported Media Type", """{"ok":false,"error":"Unsupported Content-Type"}""")
             return
         }
