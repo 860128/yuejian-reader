@@ -109,6 +109,17 @@ class YueJianApp {
         orphanNativePaths.map((p) => deleteNativeBookFile(p).catch(() => {}))
       );
     }
+    if (isNativeAndroid()) {
+      const stored = await listStoredBookFiles().catch(() => []);
+      const staleBins = stored.filter(
+        (f) => f.fileName.toLowerCase().endsWith('.bin') && !detectFormat(f.fileName)
+      );
+      if (staleBins.length > 0) {
+        await Promise.all(
+          staleBins.map((f) => deleteNativeBookFile(f.nativePath).catch(() => {}))
+        );
+      }
+    }
     await syncAndCheckAchievements({ silent: true });
     await this.syncAppTheme();
 
@@ -414,6 +425,7 @@ class YueJianApp {
   ): Promise<BookRecord | undefined> {
     if (!detectFormat(ev.fileName)) {
       await acknowledgeUpload(ev.nativePath);
+      await deleteNativeBookFile(ev.nativePath).catch(() => {});
       return undefined;
     }
 

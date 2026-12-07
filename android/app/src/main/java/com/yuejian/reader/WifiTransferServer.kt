@@ -44,9 +44,13 @@ class WifiTransferServer(
         private const val START_PORT = 8899
         private const val MAX_PORT = 8915
         private const val MAX_HEADER_BYTES = 64 * 1024
+        private const val MAX_REQUEST_TARGET_LEN = 4096
+        private const val MAX_FILE_PARAM_LEN = 1024
         private const val MAX_SYNC_BODY_BYTES = 30L * 1024 * 1024
         private const val STREAM_BUFFER_SIZE = 65536
         private const val SOCKET_TIMEOUT_MS = 60_000
+        private val ALLOWED_BOOK_FORMATS = setOf("epub", "pdf", "txt", "mobi", "azw3", "fb2", "cbz")
+        private val ALLOWED_BOOK_EXTS = listOf(".epub", ".pdf", ".mobi", ".azw3", ".azw", ".fb2", ".fbz", ".fb2.zip", ".cbz", ".txt")
 
         fun getLanIpAddress(context: Context): String {
             data class IpCandidate(val score: Int, val ip: String)
@@ -223,7 +227,12 @@ class WifiTransferServer(
             val input = BufferedInputStream(socket.getInputStream(), STREAM_BUFFER_SIZE)
             val output = socket.getOutputStream()
 
-            val headerBytes = readHeaderBytes(input) ?: return
+            val headerBytes = try {
+                readHeaderBytes(input) ?: return
+            } catch (_: HeaderTooLargeException) {
+                sendJson(output, 431, "Request Header Fields Too Large", """{"ok":false,"error":"Request headers too large"}""")
+                return
+            }
             val headerText = String(headerBytes, StandardCharsets.ISO_8859_1)
             val lines = headerText.split("\r\n", "\n")
             if (lines.isEmpty()) {
@@ -239,6 +248,10 @@ class WifiTransferServer(
 
             val method = requestParts[0].uppercase(Locale.ROOT)
             val rawTarget = requestParts[1]
+            if (rawTarget.length > MAX_REQUEST_TARGET_LEN) {
+                sendJson(output, 414, "URI Too Long", """{"ok":false,"error":"Request URI too long"}""")
+                return
+            }
 
             val headers = HashMap<String, String>()
             for (i in 1 until lines.size) {
@@ -271,9 +284,9 @@ class WifiTransferServer(
                 method == "GET" && (path == "/upload" || path == "/portal" || path == "/upload.html") -> servePortalHtml(output)
                 method == "GET" && path == "/api/ping" -> {
                     val ver = try {
-                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.2.11"
+                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.2.12"
                     } catch (_: Exception) {
-                        "2.2.11"
+                        "2.2.12"
                     }
                     sendJson(output, 200, "OK", """{"ok":true,"app":"YueJian","mode":"lan-host","version":"${jsonEscape(ver)}"}""")
                 }
@@ -327,8 +340,10 @@ class WifiTransferServer(
                 return baos.toByteArray()
             }
         }
-        throw IOException("HTTP headers exceed $MAX_HEADER_BYTES bytes")
+        throw HeaderTooLargeException()
     }
+
+    private class HeaderTooLargeException : IOException("HTTP headers exceed $MAX_HEADER_BYTES bytes")
 
     private fun servePortalHtml(output: OutputStream) {
         val htmlBytes = try {
@@ -422,6 +437,14 @@ class WifiTransferServer(
             return
         }
 
+        val candidateParam = requestedPath ?: requestedName!!
+        if (candidateParam.length > MAX_FILE_PARAM_LEN ||
+            candidateParam.split('/', '\\').any { it.toByteArray(StandardCharsets.UTF_8).size > 255 }
+        ) {
+            sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Invalid or overly long file path"}""")
+            return
+        }
+
         if (!booksDir.exists()) {
             booksDir.mkdirs()
         }
@@ -432,9 +455,17 @@ class WifiTransferServer(
             File(booksDir, requestedName!!)
         }
 
+        val booksDirCanonical: String
+        val targetCanonical: String
         try {
-            val booksDirCanonical = booksDir.canonicalPath
-            val targetCanonical = targetFile.canonicalPath
+            booksDirCanonical = booksDir.canonicalPath
+            targetCanonical = targetFile.canonicalPath
+        } catch (_: IOException) {
+            sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Invalid file path"}""")
+            return
+        }
+
+        try {
             if (!targetCanonical.startsWith(booksDirCanonical + File.separator)) {
                 sendJson(output, 403, "Forbidden", """{"ok":false,"error":"Access denied"}""")
                 return
@@ -549,17 +580,18 @@ class WifiTransferServer(
         val rawIds = extractQueryParam(query, "ids")
             ?: extractQueryParam(query, "bookIds")
             ?: extractQueryParam(query, "id")
+        val hasIdsFilter = rawIds != null
         val requestedIds = rawIds
             ?.split(',')
             ?.map { it.trim() }
             ?.filter { it.isNotEmpty() }
             ?.toCollection(LinkedHashSet())
-            ?.takeIf { it.isNotEmpty() }
+            ?: emptySet()
 
         val fullBytes = if (bytes == null || bytes.isEmpty()) ByteArray(0) else bytes
-        val (payload, etag) = if (requestedIds != null) {
+        val (payload, etag) = if (hasIdsFilter) {
             val filtered = JSONObject()
-            if (fullBytes.isNotEmpty()) {
+            if (requestedIds.isNotEmpty() && fullBytes.isNotEmpty()) {
                 try {
                     val src = JSONObject(String(fullBytes, StandardCharsets.UTF_8))
                     for (id in requestedIds) {
@@ -632,22 +664,66 @@ class WifiTransferServer(
         }
 
         val jsonText = String(bodyBytes, StandardCharsets.UTF_8).trim()
-        val validSchema = try {
-            val parsed = org.json.JSONObject(jsonText)
-            parsed.has("version") && parsed.optJSONArray("books") != null
+        val parsed = try {
+            org.json.JSONObject(jsonText)
         } catch (_: Exception) {
-            false
+            null
         }
-        if (!validSchema) {
+        val booksArr = parsed?.optJSONArray("books")
+        if (parsed == null || !parsed.has("version") || booksArr == null) {
             sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Invalid sync snapshot schema"}""")
             return
         }
 
+        val optionalArraysValid = listOf("shelves", "annotations", "readingLogs").all { key ->
+            !parsed.has(key) || parsed.isNull(key) || parsed.optJSONArray(key) != null
+        }
+        if (!optionalArraysValid) {
+            sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Invalid sync collection schema"}""")
+            return
+        }
+
+        for (i in 0 until booksArr.length()) {
+            val b = booksArr.optJSONObject(i)
+            val id = b?.optString("id", "")?.trim() ?: ""
+            val title = b?.optString("title", "")?.trim() ?: ""
+            val format = b?.optString("format", "")?.trim()?.lowercase(Locale.ROOT) ?: ""
+            val progressOk = if (b != null && b.has("progress") && !b.isNull("progress")) {
+                val pVal = b.optDouble("progress", Double.NaN)
+                pVal.isFinite()
+            } else {
+                true
+            }
+            if (b == null || id.isEmpty() || title.isEmpty() || format !in ALLOWED_BOOK_FORMATS || !progressOk) {
+                sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Invalid book item at index $i"}""")
+                return
+            }
+        }
+
         val encoded = jsonText.toByteArray(StandardCharsets.UTF_8)
-        synchronized(syncLock) {
-            syncStateFile.parentFile?.mkdirs()
-            writeBytesAtomically(syncIncomingFile, encoded)
-            writeBytesAtomically(syncStateFile, encoded)
+        val wipeBlocked = synchronized(syncLock) {
+            val existingCount = if (booksArr.length() == 0 && syncStateFile.exists() && syncStateFile.isFile) {
+                try {
+                    org.json.JSONObject(String(syncStateFile.readBytes(), StandardCharsets.UTF_8))
+                        .optJSONArray("books")?.length() ?: 0
+                } catch (_: Exception) {
+                    0
+                }
+            } else {
+                0
+            }
+            if (existingCount > 0 && booksArr.length() == 0) {
+                true
+            } else {
+                syncStateFile.parentFile?.mkdirs()
+                writeBytesAtomically(syncIncomingFile, encoded)
+                writeBytesAtomically(syncStateFile, encoded)
+                false
+            }
+        }
+        if (wipeBlocked) {
+            sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Refusing to overwrite non-empty library with empty books list"}""")
+            return
         }
 
         try {
@@ -714,6 +790,10 @@ class WifiTransferServer(
             sendJson(output, 411, "Length Required", """{"ok":false,"error":"Valid Content-Length required"}""")
             return
         }
+        if (contentLength == 0L) {
+            sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Empty file upload rejected"}""")
+            return
+        }
 
         if (headers["expect"]?.equals("100-continue", ignoreCase = true) == true) {
             output.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
@@ -722,6 +802,10 @@ class WifiTransferServer(
 
         val rawName = extractQueryParam(query, "name") ?: "book_${System.currentTimeMillis()}.bin"
         val originalName = sanitizeOriginalName(rawName)
+        if (!isSupportedBookFilename(originalName)) {
+            sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Unsupported book format"}""")
+            return
+        }
         val safeName = sanitizeFilenameKeepExt(originalName)
         val shortUuid = UUID.randomUUID().toString().substring(0, 8)
         val storedFileName = "${System.currentTimeMillis()}_${shortUuid}_$safeName"
@@ -798,6 +882,11 @@ class WifiTransferServer(
             }
         }
         return null
+    }
+
+    private fun isSupportedBookFilename(name: String): Boolean {
+        val lower = name.lowercase(Locale.ROOT)
+        return ALLOWED_BOOK_EXTS.any { lower.endsWith(it) }
     }
 
     private fun sanitizeOriginalName(name: String): String {
