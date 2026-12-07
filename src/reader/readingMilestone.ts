@@ -15,6 +15,7 @@ export interface ReadingMilestoneOptions {
   bookId: string;
   isFinished?: boolean;
   initialBookSeconds?: number;
+  initialFraction?: number;
   wordCount?: number;
   isMangaMode?: boolean;
   isPageBased?: boolean;
@@ -78,6 +79,7 @@ export class ReadingMilestoneTracker {
   private organicSteps = 0;
   private organicFractionDelta = 0;
   private organicActiveSeconds = 0;
+  private pendingMilestone: MilestoneThreshold | null = null;
 
   constructor(opts: ReadingMilestoneOptions) {
     this.bookId = opts.bookId;
@@ -94,6 +96,9 @@ export class ReadingMilestoneTracker {
           ? localStorage
           : null;
     this.shownSet = this.loadShownSet();
+    if (typeof opts.initialFraction === 'number' && Number.isFinite(opts.initialFraction)) {
+      this.lastFraction = Math.max(0, Math.min(1, opts.initialFraction));
+    }
   }
 
   public setFinished(finished: boolean): void {
@@ -103,6 +108,7 @@ export class ReadingMilestoneTracker {
   /** Suppress milestone triggers briefly during explicit TOC/slider/search jumps. */
   public markNonSequentialJump(nowMs: number = Date.now()): void {
     this.suppressUntilMs = Math.max(this.suppressUntilMs, nowMs + JUMP_SUPPRESS_MS);
+    this.pendingMilestone = null;
   }
 
   public onRelocate(input: {
@@ -135,6 +141,9 @@ export class ReadingMilestoneTracker {
     this.lastActiveSeconds = activeSec;
 
     if (nowMs < this.suppressUntilMs || deltaFrac <= 0 || deltaFrac > MAX_ORGANIC_STEP_FRAC) {
+      if (nowMs < this.suppressUntilMs || deltaFrac > MAX_ORGANIC_STEP_FRAC) {
+        this.pendingMilestone = null;
+      }
       return null;
     }
 
@@ -146,25 +155,46 @@ export class ReadingMilestoneTracker {
       return null;
     }
 
-    const isEngaged = activeSec >= 20 || this.organicSteps >= 3;
-    if (!isEngaged) {
-      return null;
-    }
+    const prevPct = Math.round(prevFrac * 100);
+    const currPct = Math.round(frac * 100);
 
-    // Pick the highest threshold crossed cleanly upward in this organic step.
+    // Pick the highest threshold crossed cleanly upward in this organic step (aligned with displayed integer %).
     let crossed: MilestoneThreshold | null = null;
     for (const item of THRESHOLDS) {
-      if (!this.shownSet.has(item.pct) && prevFrac < item.frac && frac >= item.frac) {
+      if (!this.shownSet.has(item.pct) && prevPct < item.pct && currPct >= item.pct) {
         crossed = item.pct;
       }
     }
-    if (!crossed) {
+
+    const isEngaged = activeSec >= 20 || this.organicSteps >= 3;
+    if (!isEngaged) {
+      if (crossed !== null) {
+        this.pendingMilestone = crossed;
+      }
       return null;
     }
 
+    let trigger: MilestoneThreshold | null = crossed;
+    if (trigger === null && this.pendingMilestone !== null) {
+      if (
+        !this.shownSet.has(this.pendingMilestone) &&
+        currPct >= this.pendingMilestone &&
+        currPct <= this.pendingMilestone + 5
+      ) {
+        trigger = this.pendingMilestone;
+      } else if (currPct > this.pendingMilestone + 5) {
+        this.pendingMilestone = null;
+      }
+    }
+
+    if (!trigger) {
+      return null;
+    }
+    this.pendingMilestone = null;
+
     // Also mark lower milestone as seen so skipping 50% doesn't fire later after 80%.
     for (const item of THRESHOLDS) {
-      if (item.pct <= crossed) {
+      if (item.pct <= trigger) {
         this.shownSet.add(item.pct);
       }
     }
@@ -174,7 +204,7 @@ export class ReadingMilestoneTracker {
     const remainingFrac = Math.max(0.01, 1 - frac);
     const remainingSeconds = Math.max(60, Math.round(ratePerBook * remainingFrac));
     return {
-      milestone: crossed,
+      milestone: trigger,
       remainingSeconds,
       remainingLabel: formatEtaDuration(remainingSeconds),
     };

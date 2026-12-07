@@ -292,6 +292,7 @@ export class ReaderView {
         bookId: this.book.id,
         isFinished: Boolean(this.book.isFinished),
         initialBookSeconds: this.book.readingSeconds || 0,
+        initialFraction: this.currentRelocate.fraction || this.book.progress || 0,
         wordCount: this.book.wordCount || 0,
         isMangaMode: Boolean(this.book.isMangaMode),
         isPageBased:
