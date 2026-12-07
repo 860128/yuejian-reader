@@ -252,16 +252,21 @@ export class WifiTransferModal {
       const row = document.createElement('div');
       row.style.cssText =
         'display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 10px; background:var(--yj-hover); border-radius:8px; font-size:13px;';
-      row.innerHTML = `
-        <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">✅ ${item.event.fileName}</span>
-        ${item.record ? `<button class="yj-small-btn">立即阅读</button>` : ''}
-      `;
+      const nameSpan = document.createElement('span');
+      nameSpan.style.cssText = 'overflow:hidden; text-overflow:ellipsis; white-space:nowrap;';
+      nameSpan.textContent = `✅ ${item.event.fileName}`;
+      row.appendChild(nameSpan);
       if (item.record) {
         const rec = item.record;
-        row.querySelector('button')?.addEventListener('click', async () => {
+        const openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.className = 'yj-small-btn';
+        openBtn.textContent = '立即阅读';
+        openBtn.addEventListener('click', () => {
           this.minimize();
           this.onOpenBook?.(rec);
         });
+        row.appendChild(openBtn);
       }
       listEl.appendChild(row);
     }

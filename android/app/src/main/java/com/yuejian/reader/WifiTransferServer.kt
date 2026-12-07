@@ -48,9 +48,15 @@ class WifiTransferServer(
         private const val MAX_FILE_PARAM_LEN = 1024
         private const val MAX_SYNC_BODY_BYTES = 30L * 1024 * 1024
         private const val STREAM_BUFFER_SIZE = 65536
-        private const val SOCKET_TIMEOUT_MS = 60_000
+        private const val HEADER_READ_TIMEOUT_MS = 10_000
+        private const val BODY_SOCKET_TIMEOUT_MS = 30_000
         private val ALLOWED_BOOK_FORMATS = setOf("epub", "pdf", "txt", "mobi", "azw3", "fb2", "cbz")
         private val ALLOWED_BOOK_EXTS = listOf(".epub", ".pdf", ".mobi", ".azw3", ".azw", ".fb2", ".fbz", ".fb2.zip", ".cbz", ".txt")
+        private val SIMPLE_CORS_CONTENT_TYPES = setOf(
+            "text/plain",
+            "application/x-www-form-urlencoded",
+            "multipart/form-data"
+        )
 
         fun getLanIpAddress(context: Context): String {
             data class IpCandidate(val score: Int, val ip: String)
@@ -223,7 +229,7 @@ class WifiTransferServer(
 
     private fun handleClient(socket: Socket) {
         try {
-            socket.soTimeout = SOCKET_TIMEOUT_MS
+            socket.soTimeout = HEADER_READ_TIMEOUT_MS
             val input = BufferedInputStream(socket.getInputStream(), STREAM_BUFFER_SIZE)
             val output = socket.getOutputStream()
 
@@ -232,7 +238,14 @@ class WifiTransferServer(
             } catch (_: HeaderTooLargeException) {
                 sendJson(output, 431, "Request Header Fields Too Large", """{"ok":false,"error":"Request headers too large"}""")
                 return
+            } catch (_: HeaderTimeoutException) {
+                sendJson(output, 408, "Request Timeout", """{"ok":false,"error":"Request header timeout"}""")
+                return
+            } catch (_: SocketTimeoutException) {
+                sendJson(output, 408, "Request Timeout", """{"ok":false,"error":"Request header timeout"}""")
+                return
             }
+            socket.soTimeout = BODY_SOCKET_TIMEOUT_MS
             val headerText = String(headerBytes, StandardCharsets.ISO_8859_1)
             val lines = headerText.split("\r\n", "\n")
             if (lines.isEmpty()) {
@@ -270,33 +283,46 @@ class WifiTransferServer(
                 return
             }
 
+            val hostHeader = headers["host"]
+            if (!isAllowedHostHeader(hostHeader)) {
+                sendJson(output, 403, "Forbidden", """{"ok":false,"error":"Invalid Host header"}""")
+                return
+            }
+
+            if (method == "POST" && !isSameOriginPost(headers, hostHeader!!)) {
+                sendJson(output, 403, "Forbidden", """{"ok":false,"error":"Cross-site request blocked"}""")
+                return
+            }
+
             val qIndex = rawTarget.indexOf('?')
             val path = if (qIndex >= 0) rawTarget.substring(0, qIndex) else rawTarget
             val query = if (qIndex >= 0) rawTarget.substring(qIndex + 1) else ""
+            val isHead = method == "HEAD"
+            val isRead = method == "GET" || isHead
 
             when {
-                method == "GET" && (path == "/" || path == "/index.html") -> servePublicAsset(output, "index.html")
-                method == "GET" && path == "/favicon.ico" -> {
+                isRead && (path == "/" || path == "/index.html") -> servePublicAsset(output, "index.html", isHead)
+                isRead && path == "/favicon.ico" -> {
                     val header = "HTTP/1.1 204 No Content\r\nCache-Control: public, max-age=86400\r\nConnection: close\r\n\r\n"
                     output.write(header.toByteArray(StandardCharsets.US_ASCII))
                     output.flush()
                 }
-                method == "GET" && (path == "/upload" || path == "/portal" || path == "/upload.html") -> servePortalHtml(output)
-                method == "GET" && path == "/api/ping" -> {
+                isRead && (path == "/upload" || path == "/portal" || path == "/upload.html") -> servePortalHtml(output, isHead)
+                isRead && path == "/api/ping" -> {
                     val ver = try {
-                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.2.12"
+                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.2.13"
                     } catch (_: Exception) {
-                        "2.2.12"
+                        "2.2.13"
                     }
-                    sendJson(output, 200, "OK", """{"ok":true,"app":"YueJian","mode":"lan-host","version":"${jsonEscape(ver)}"}""")
+                    sendJson(output, 200, "OK", """{"ok":true,"app":"YueJian","mode":"lan-host","version":"${jsonEscape(ver)}"}""", isHead)
                 }
-                method == "GET" && path == "/api/books" -> serveBooksList(output)
-                method == "GET" && path == "/api/book-file" -> serveBookFile(output, query, headers)
-                method == "GET" && path == "/api/sync/state" -> serveSyncState(output)
-                method == "GET" && path == "/api/sync/covers" -> serveSyncCovers(output, query, headers)
+                isRead && path == "/api/books" -> serveBooksList(output, isHead)
+                isRead && path == "/api/book-file" -> serveBookFile(output, query, headers, isHead)
+                isRead && path == "/api/sync/state" -> serveSyncState(output, isHead)
+                isRead && path == "/api/sync/covers" -> serveSyncCovers(output, query, headers, isHead)
                 method == "POST" && path == "/api/sync/push" -> handleSyncPush(input, output, headers)
                 method == "POST" && path == "/api/upload" -> handleUpload(input, output, query, headers)
-                method == "GET" -> servePublicAsset(output, path.removePrefix("/"))
+                isRead -> servePublicAsset(output, path.removePrefix("/"), isHead)
                 else -> sendJson(output, 404, "Not Found", """{"ok":false,"error":"Route not found"}""")
             }
         } catch (e: SocketTimeoutException) {
@@ -319,8 +345,12 @@ class WifiTransferServer(
         val baos = ByteArrayOutputStream(2048)
         var state = 0 // 1: \r, 2: \r\n, 3: \r\n\r, 4: done; also handles \n\n
         var prevByte = -1
+        val deadlineMs = System.currentTimeMillis() + HEADER_READ_TIMEOUT_MS
 
         while (baos.size() < MAX_HEADER_BYTES) {
+            if (System.currentTimeMillis() > deadlineMs) {
+                throw HeaderTimeoutException()
+            }
             val b = input.read()
             if (b == -1) {
                 return if (baos.size() == 0) null else baos.toByteArray()
@@ -344,8 +374,83 @@ class WifiTransferServer(
     }
 
     private class HeaderTooLargeException : IOException("HTTP headers exceed $MAX_HEADER_BYTES bytes")
+    private class HeaderTimeoutException : IOException("HTTP headers read timed out")
 
-    private fun servePortalHtml(output: OutputStream) {
+    private fun isValidIpv4(host: String): Boolean {
+        val parts = host.split('.')
+        if (parts.size != 4) return false
+        for (p in parts) {
+            if (p.isEmpty() || p.length > 3 || !p.all { it in '0'..'9' }) return false
+            val v = p.toIntOrNull() ?: return false
+            if (v !in 0..255) return false
+        }
+        return true
+    }
+
+    private fun isAllowedHostHeader(hostHeader: String?): Boolean {
+        if (hostHeader.isNullOrBlank()) return false
+        val raw = hostHeader.trim().lowercase(Locale.ROOT)
+        if (raw.startsWith("[")) {
+            val closeIdx = raw.indexOf(']')
+            if (closeIdx <= 1) return false
+            val host = raw.substring(1, closeIdx)
+            val rest = raw.substring(closeIdx + 1)
+            if (rest.isNotEmpty()) {
+                if (!rest.startsWith(":")) return false
+                val port = rest.substring(1).toIntOrNull() ?: return false
+                if (port !in 1..65535) return false
+            }
+            return host == "::1" || host == "::ffff:127.0.0.1"
+        }
+
+        val colonIdx = raw.indexOf(':')
+        val hostPart = if (colonIdx >= 0) {
+            if (raw.indexOf(':', colonIdx + 1) >= 0) return false
+            val port = raw.substring(colonIdx + 1).toIntOrNull() ?: return false
+            if (port !in 1..65535) return false
+            raw.substring(0, colonIdx)
+        } else {
+            raw
+        }
+        return hostPart == "localhost" || isValidIpv4(hostPart)
+    }
+
+    private fun extractAuthorityFromUrl(url: String): String? {
+        val schemeSep = url.indexOf("://")
+        if (schemeSep <= 0) return null
+        val start = schemeSep + 3
+        var end = url.length
+        for (i in start until url.length) {
+            val ch = url[i]
+            if (ch == '/' || ch == '?' || ch == '#') {
+                end = i
+                break
+            }
+        }
+        return url.substring(start, end).trim().lowercase(Locale.ROOT).takeIf { it.isNotEmpty() }
+    }
+
+    private fun isSameOriginPost(headers: Map<String, String>, hostHeader: String): Boolean {
+        val secFetchSite = headers["sec-fetch-site"]?.trim()?.lowercase(Locale.ROOT)
+        if (!secFetchSite.isNullOrEmpty() && secFetchSite != "same-origin" && secFetchSite != "none") {
+            return false
+        }
+        val expectedAuthority = hostHeader.trim().lowercase(Locale.ROOT)
+        val origin = headers["origin"]?.trim()?.lowercase(Locale.ROOT)
+        if (!origin.isNullOrEmpty()) {
+            if (origin == "null") return false
+            val auth = extractAuthorityFromUrl(origin) ?: return false
+            return auth == expectedAuthority
+        }
+        val referer = headers["referer"]?.trim()?.lowercase(Locale.ROOT)
+        if (!referer.isNullOrEmpty()) {
+            val auth = extractAuthorityFromUrl(referer) ?: return false
+            return auth == expectedAuthority
+        }
+        return true
+    }
+
+    private fun servePortalHtml(output: OutputStream, headOnly: Boolean = false) {
         val htmlBytes = try {
             context.assets.open("wifi-portal.html").use { it.readBytes() }
         } catch (e: IOException) {
@@ -353,10 +458,10 @@ class WifiTransferServer(
             sendJson(output, 500, "Internal Server Error", """{"ok":false,"error":"Missing portal asset"}""")
             return
         }
-        sendResponse(output, 200, "OK", "text/html; charset=utf-8", htmlBytes)
+        sendResponse(output, 200, "OK", "text/html; charset=utf-8", htmlBytes, headOnly = headOnly)
     }
 
-    private fun servePublicAsset(output: OutputStream, relPath: String) {
+    private fun servePublicAsset(output: OutputStream, relPath: String, headOnly: Boolean = false) {
         val cleanPath = relPath.trimStart('/')
         if (cleanPath.isEmpty() || cleanPath.contains("..") || cleanPath.contains('\\')) {
             sendJson(output, 403, "Forbidden", """{"ok":false,"error":"Invalid asset path"}""")
@@ -367,7 +472,7 @@ class WifiTransferServer(
         val assetBytes = try {
             context.assets.open(assetPath).use { it.readBytes() }
         } catch (_: IOException) {
-            sendJson(output, 404, "Not Found", """{"ok":false,"error":"Asset not found"}""")
+            sendJson(output, 404, "Not Found", """{"ok":false,"error":"Asset not found"}""", headOnly)
             return
         }
 
@@ -376,7 +481,7 @@ class WifiTransferServer(
             cleanPath.startsWith("assets/") -> "public, max-age=31536000, immutable"
             else -> "public, max-age=3600"
         }
-        sendResponse(output, 200, "OK", guessContentType(cleanPath), assetBytes, cacheHeader)
+        sendResponse(output, 200, "OK", guessContentType(cleanPath), assetBytes, cacheHeader, headOnly)
     }
 
     private fun guessContentType(fileName: String): String {
@@ -429,7 +534,12 @@ class WifiTransferServer(
         }
     }
 
-    private fun serveBookFile(output: OutputStream, query: String, headers: Map<String, String>) {
+    private fun serveBookFile(
+        output: OutputStream,
+        query: String,
+        headers: Map<String, String>,
+        headOnly: Boolean = false
+    ) {
         val requestedPath = extractQueryParam(query, "path")
         val requestedName = extractQueryParam(query, "name")
         if (requestedPath.isNullOrBlank() && requestedName.isNullOrBlank()) {
@@ -505,17 +615,18 @@ class WifiTransferServer(
                     append("Connection: close\r\n\r\n")
                 }
                 output.write(header.toByteArray(StandardCharsets.US_ASCII))
-
-                val buffer = ByteArray(STREAM_BUFFER_SIZE)
-                var remaining = rangeLen
-                RandomAccessFile(targetFile, "r").use { raf ->
-                    raf.seek(start)
-                    while (remaining > 0L) {
-                        val toRead = remaining.coerceAtMost(buffer.size.toLong()).toInt()
-                        val read = raf.read(buffer, 0, toRead)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        remaining -= read
+                if (!headOnly) {
+                    val buffer = ByteArray(STREAM_BUFFER_SIZE)
+                    var remaining = rangeLen
+                    RandomAccessFile(targetFile, "r").use { raf ->
+                        raf.seek(start)
+                        while (remaining > 0L) {
+                            val toRead = remaining.coerceAtMost(buffer.size.toLong()).toInt()
+                            val read = raf.read(buffer, 0, toRead)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            remaining -= read
+                        }
                     }
                 }
                 output.flush()
@@ -532,12 +643,14 @@ class WifiTransferServer(
             }
             output.write(header.toByteArray(StandardCharsets.US_ASCII))
 
-            val buffer = ByteArray(STREAM_BUFFER_SIZE)
-            FileInputStream(targetFile).use { fis ->
-                while (true) {
-                    val read = fis.read(buffer)
-                    if (read == -1) break
-                    output.write(buffer, 0, read)
+            if (!headOnly) {
+                val buffer = ByteArray(STREAM_BUFFER_SIZE)
+                FileInputStream(targetFile).use { fis ->
+                    while (true) {
+                        val read = fis.read(buffer)
+                        if (read == -1) break
+                        output.write(buffer, 0, read)
+                    }
                 }
             }
             output.flush()
@@ -546,7 +659,7 @@ class WifiTransferServer(
         }
     }
 
-    private fun serveSyncState(output: OutputStream) {
+    private fun serveSyncState(output: OutputStream, headOnly: Boolean = false) {
         val bytes = synchronized(syncLock) {
             if (syncStateFile.exists() && syncStateFile.isFile) {
                 try {
@@ -559,13 +672,18 @@ class WifiTransferServer(
             }
         }
         if (bytes == null || bytes.isEmpty()) {
-            sendJson(output, 200, "OK", """{"version":2,"empty":true}""")
+            sendJson(output, 200, "OK", """{"version":2,"empty":true}""", headOnly)
             return
         }
-        sendResponse(output, 200, "OK", "application/json; charset=utf-8", bytes)
+        sendResponse(output, 200, "OK", "application/json; charset=utf-8", bytes, headOnly = headOnly)
     }
 
-    private fun serveSyncCovers(output: OutputStream, query: String, headers: Map<String, String>) {
+    private fun serveSyncCovers(
+        output: OutputStream,
+        query: String,
+        headers: Map<String, String>,
+        headOnly: Boolean = false
+    ) {
         val (bytes, mtime) = synchronized(syncLock) {
             if (syncCoversFile.exists() && syncCoversFile.isFile) {
                 try {
@@ -633,7 +751,9 @@ class WifiTransferServer(
             append("Connection: close\r\n\r\n")
         }
         output.write(header.toByteArray(StandardCharsets.US_ASCII))
-        output.write(payload)
+        if (!headOnly) {
+            output.write(payload)
+        }
         output.flush()
     }
 
@@ -642,6 +762,11 @@ class WifiTransferServer(
         output: OutputStream,
         headers: Map<String, String>
     ) {
+        val mediaType = headers["content-type"]?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT) ?: ""
+        if (mediaType != "application/json") {
+            sendJson(output, 415, "Unsupported Media Type", """{"ok":false,"error":"Content-Type must be application/json"}""")
+            return
+        }
         val contentLength = headers["content-length"]?.toLongOrNull()
         if (contentLength == null || contentLength < 10L || contentLength > MAX_SYNC_BODY_BYTES) {
             sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Invalid sync payload size"}""")
@@ -752,7 +877,7 @@ class WifiTransferServer(
         }
     }
 
-    private fun serveBooksList(output: OutputStream) {
+    private fun serveBooksList(output: OutputStream, headOnly: Boolean = false) {
         if (!booksDir.exists()) {
             booksDir.mkdirs()
         }
@@ -775,7 +900,7 @@ class WifiTransferServer(
         }
         sb.append("]}")
 
-        sendJson(output, 200, "OK", sb.toString())
+        sendJson(output, 200, "OK", sb.toString(), headOnly)
     }
 
     private fun handleUpload(
@@ -784,6 +909,11 @@ class WifiTransferServer(
         query: String,
         headers: Map<String, String>
     ) {
+        val mediaType = headers["content-type"]?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT) ?: ""
+        if (mediaType.isEmpty() || mediaType in SIMPLE_CORS_CONTENT_TYPES) {
+            sendJson(output, 415, "Unsupported Media Type", """{"ok":false,"error":"Unsupported Content-Type"}""")
+            return
+        }
         val contentLengthStr = headers["content-length"]
         val contentLength = contentLengthStr?.toLongOrNull()
         if (contentLength == null || contentLength < 0L) {
@@ -942,8 +1072,21 @@ class WifiTransferServer(
         output.flush()
     }
 
-    private fun sendJson(output: OutputStream, statusCode: Int, statusText: String, jsonBody: String) {
-        sendResponse(output, statusCode, statusText, "application/json; charset=utf-8", jsonBody.toByteArray(StandardCharsets.UTF_8))
+    private fun sendJson(
+        output: OutputStream,
+        statusCode: Int,
+        statusText: String,
+        jsonBody: String,
+        headOnly: Boolean = false
+    ) {
+        sendResponse(
+            output,
+            statusCode,
+            statusText,
+            "application/json; charset=utf-8",
+            jsonBody.toByteArray(StandardCharsets.UTF_8),
+            headOnly = headOnly
+        )
     }
 
     private fun sendResponse(
@@ -952,7 +1095,8 @@ class WifiTransferServer(
         statusText: String,
         contentType: String,
         body: ByteArray,
-        cacheControl: String = "no-store"
+        cacheControl: String = "no-store",
+        headOnly: Boolean = false
     ) {
         val header = buildString {
             append("HTTP/1.1 ").append(statusCode).append(' ').append(statusText).append("\r\n")
@@ -962,7 +1106,9 @@ class WifiTransferServer(
             append("Connection: close\r\n\r\n")
         }
         output.write(header.toByteArray(StandardCharsets.US_ASCII))
-        output.write(body)
+        if (!headOnly) {
+            output.write(body)
+        }
         output.flush()
     }
 

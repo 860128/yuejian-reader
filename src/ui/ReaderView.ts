@@ -2993,9 +2993,9 @@ export class ReaderView {
     this.scrolledToastEl = null;
     const trackerStop = this.readingTracker.stop();
     if (isLanClientActive()) {
-      void pushStateToPhone({ keepalive: true });
+      void pushStateToPhone();
       void trackerStop.finally(() => {
-        void pushStateToPhone({ keepalive: true });
+        void pushStateToPhone();
       });
     } else {
       void trackerStop;

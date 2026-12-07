@@ -15,6 +15,12 @@ import {
 
 const WAS_LAN_CLIENT_KEY = 'yj_was_lan_client';
 const COVERS_ETAG_KEY = 'yj_lan_covers_etag';
+export const MAX_KEEPALIVE_BYTES = 60 * 1024;
+
+export function shouldUseKeepalive(payload: string, requested?: boolean): boolean {
+  if (!requested) return false;
+  return new TextEncoder().encode(payload).byteLength <= MAX_KEEPALIVE_BYTES;
+}
 
 let lanClientActive = false;
 let lanConnected = false;
@@ -167,7 +173,7 @@ export function pushStateToPhone(opts?: { keepalive?: boolean }): Promise<boolea
           method: 'POST',
           headers: { 'Content-Type': 'application/json; charset=utf-8' },
           body: stateJson,
-          keepalive: Boolean(opts?.keepalive),
+          keepalive: shouldUseKeepalive(stateJson, opts?.keepalive),
         },
         6000
       );
@@ -203,7 +209,7 @@ export async function uploadFileToPhone(
     {
       method: 'POST',
       headers: {
-        'Content-Type': file.type || 'application/octet-stream',
+        'Content-Type': 'application/octet-stream',
       },
       body: file,
     },
