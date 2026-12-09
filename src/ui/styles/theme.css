@@ -807,8 +807,22 @@ body.yj-has-lan-bar .yj-bookshelf-container {
   border-radius: 10px;
   border-bottom-color: transparent;
 }
+.yj-toc-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
 .yj-toc-row-title {
+  flex: 1;
+  min-width: 0;
   line-height: 1.4;
+}
+.yj-toc-row-page {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--yj-text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 .yj-toc-row.active .yj-toc-row-title {
   color: var(--yj-primary);

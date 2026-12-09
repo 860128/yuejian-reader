@@ -9,6 +9,12 @@ export interface TocItem {
   subitems?: TocItem[] | null;
 }
 
+export interface SectionSizeMetrics {
+  prefixSizes: number[];
+  totalSize: number;
+  sectionFractions: number[];
+}
+
 export interface RelocateInfo {
   fraction: number;
   cfi: string;
@@ -114,6 +120,7 @@ export interface FoliateViewElement extends HTMLElement {
   close(): void;
   init(opts: { lastLocation?: unknown; showTextStart?: boolean }): Promise<void>;
   resolveNavigation?(target: unknown): { index: number; anchor?: unknown } | undefined;
+  getSectionFractions?(): number[];
   goTo(target: unknown): Promise<unknown>;
   goToFraction(frac: number): Promise<void>;
   prev(distance?: number): Promise<void>;
@@ -1030,6 +1037,35 @@ export class FoliateEngine {
     };
     walk(this.getToc());
     return Math.max(0, flat.indexOf(item));
+  }
+
+  /** Strictly resolve a TOC item to its spine section index, returning null if unresolved. */
+  resolveTocSectionIndex(item: TocItem): number | null {
+    const target = this.resolveTocTarget(item);
+    if (target && typeof target === 'object' && typeof target.index === 'number' && Number.isFinite(target.index)) {
+      const idx = Math.floor(target.index);
+      const count = this.getSectionCount();
+      if (idx >= 0 && (count <= 0 || idx < count)) {
+        return idx;
+      }
+    }
+    return null;
+  }
+
+  /** Compute cumulative section byte sizes and foliate section fractions for TOC page mapping. */
+  getSectionSizeMetrics(): SectionSizeMetrics {
+    const sections = this.#view?.book?.sections ?? [];
+    const prefixSizes: number[] = new Array(sections.length);
+    let totalSize = 0;
+    for (let i = 0; i < sections.length; i++) {
+      prefixSizes[i] = totalSize;
+      const s = sections[i];
+      const sz = s && s.linear !== 'no' && typeof s.size === 'number' && Number.isFinite(s.size) && s.size > 0 ? s.size : 0;
+      totalSize += sz;
+    }
+    const rawFractions = this.#view?.getSectionFractions?.();
+    const sectionFractions = Array.isArray(rawFractions) ? rawFractions : [];
+    return { prefixSizes, totalSize, sectionFractions };
   }
 
   async goToTocItem(item: TocItem): Promise<boolean> {

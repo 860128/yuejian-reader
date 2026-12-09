@@ -312,9 +312,9 @@ class WifiTransferServer(
                 isRead && (path == "/upload" || path == "/portal" || path == "/upload.html") -> servePortalHtml(output, isHead)
                 isRead && path == "/api/ping" -> {
                     val ver = try {
-                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.2.15"
+                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.2.16"
                     } catch (_: Exception) {
-                        "2.2.15"
+                        "2.2.16"
                     }
                     sendJson(output, 200, "OK", """{"ok":true,"app":"YueJian","mode":"lan-host","version":"${jsonEscape(ver)}"}""", isHead)
                 }
@@ -830,7 +830,7 @@ class WifiTransferServer(
             return
         }
 
-        val optionalArraysValid = listOf("shelves", "annotations", "readingLogs").all { key ->
+        val optionalArraysValid = listOf("shelves", "annotations", "readingLogs", "deletedBookIds", "deletedAnnotationIds").all { key ->
             !parsed.has(key) || parsed.isNull(key) || parsed.optJSONArray(key) != null
         }
         if (!optionalArraysValid) {
@@ -857,6 +857,15 @@ class WifiTransferServer(
             incomingIds.add(id)
         }
 
+        val declaredDeletedIds = HashSet<String>()
+        val delArr = parsed.optJSONArray("deletedBookIds")
+        if (delArr != null) {
+            for (i in 0 until delArr.length()) {
+                val did = delArr.optString(i, "").trim()
+                if (did.isNotEmpty()) declaredDeletedIds.add(did)
+            }
+        }
+
         val encoded = jsonText.toByteArray(StandardCharsets.UTF_8)
         val wipeBlocked = synchronized(syncLock) {
             val existingIds = HashSet<String>()
@@ -874,7 +883,7 @@ class WifiTransferServer(
                     // ignore unreadable existing snapshot
                 }
             }
-            val missingExisting = existingIds.count { it !in incomingIds }
+            val missingExisting = existingIds.count { it !in incomingIds && it !in declaredDeletedIds }
             val suspiciousDrop =
                 (existingIds.isNotEmpty() && incomingIds.isEmpty()) ||
                     (existingIds.size >= 5 &&

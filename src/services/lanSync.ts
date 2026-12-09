@@ -7,6 +7,7 @@ import {
 } from './db';
 import {
   consumePendingLanSync,
+  deleteNativeBookFile,
   isNativeAndroid,
   setLanHostClientFlag,
   updateLanSyncCovers,
@@ -303,7 +304,12 @@ export async function consumeIncomingPcSyncOnPhone(): Promise<boolean> {
   try {
     const res = await consumePendingLanSync();
     if (!res?.hasPending || !res.stateJson) return false;
-    await mergeLanSyncStateJson(res.stateJson);
+    const merged = await mergeLanSyncStateJson(res.stateJson);
+    if (merged.removedNativePaths.length > 0) {
+      await Promise.all(
+        merged.removedNativePaths.map((p) => deleteNativeBookFile(p).catch(() => {}))
+      );
+    }
     await syncPhoneSnapshotToNative();
     lanLastSyncedAt = Date.now();
     notifyStatusListeners();

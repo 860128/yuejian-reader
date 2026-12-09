@@ -23,6 +23,7 @@ import { recordAchievementAction, syncAndCheckAchievements } from '../services/a
 import { isNativeAndroid, loadBookFile, setNativeSelectionMenuSuppressed } from '../services/nativeBridge';
 import { FoliateEngine, RelocateInfo, SelectionInfo, TocItem } from '../reader/FoliateEngine';
 import {
+  computeTocPageNumber,
   formatProgressDisplay,
   previewProgressAtFraction,
   ProgressDisplayInput,
@@ -2315,9 +2316,9 @@ export class ReaderView {
       const body = panel.querySelector('#yj-toc-body')!;
       if (tab === 'toc') {
         const activeTocItem = this.findActiveTocItem(toc);
-        const progressFullText = formatProgressDisplay(
-          this.buildProgressInput(this.currentRelocate)
-        ).fullText;
+        const progressInput = this.buildProgressInput(this.currentRelocate);
+        const progressFullText = formatProgressDisplay(progressInput).fullText;
+        const sectionMetrics = this.engine.getSectionSizeMetrics();
 
         const renderTocItems = (items: TocItem[], depth = 0) => {
           for (const item of items) {
@@ -2326,10 +2327,32 @@ export class ReaderView {
             row.className = `yj-toc-row${isActive ? ' active' : ''}`;
             row.style.paddingLeft = `${10 + depth * 16}px`;
 
+            const headEl = document.createElement('div');
+            headEl.className = 'yj-toc-row-head';
+
             const titleEl = document.createElement('div');
             titleEl.className = 'yj-toc-row-title';
             titleEl.textContent = item.label || '章节';
-            row.appendChild(titleEl);
+            headEl.appendChild(titleEl);
+
+            const sectionIndex = this.engine.resolveTocSectionIndex(item);
+            const pageNumber = computeTocPageNumber({
+              sectionIndex,
+              sectionTotal: progressInput.sectionTotal,
+              isPageBased: progressInput.isPageBased,
+              locationTotal: progressInput.locationTotal,
+              sectionPrefixSize: sectionIndex !== null ? sectionMetrics.prefixSizes[sectionIndex] : undefined,
+              totalSize: sectionMetrics.totalSize,
+              sectionFraction: sectionIndex !== null ? sectionMetrics.sectionFractions[sectionIndex] : undefined,
+            });
+            if (pageNumber !== null) {
+              const pageEl = document.createElement('span');
+              pageEl.className = 'yj-toc-row-page';
+              pageEl.textContent = String(pageNumber);
+              headEl.appendChild(pageEl);
+            }
+
+            row.appendChild(headEl);
 
             if (isActive) {
               const curEl = document.createElement('div');

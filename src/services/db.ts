@@ -20,6 +20,7 @@ import {
 const DB_NAME = 'yuejian_db_v1';
 const DB_VERSION = 2;
 const DELETED_ANNS_KEY = 'yj_deleted_ann_ids';
+const DELETED_BOOKS_KEY = 'yj_deleted_book_ids';
 
 const dbMutateListeners = new Set<() => void>();
 let suppressMutateNotify = false;
@@ -78,6 +79,45 @@ export function mergeDeletedAnnotationIds(remoteIds: string[]): Set<string> {
   }
   const arr = Array.from(merged);
   writeDeletedAnnotationIds(arr);
+  return new Set(arr.slice(-500));
+}
+
+export function getDeletedBookIds(): string[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(DELETED_BOOKS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeDeletedBookIds(ids: string[]): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(DELETED_BOOKS_KEY, JSON.stringify(ids.slice(-500)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function recordDeletedBookId(id: string): void {
+  if (!id) return;
+  const current = getDeletedBookIds();
+  if (!current.includes(id)) {
+    writeDeletedBookIds([...current, id]);
+  }
+}
+
+export function mergeDeletedBookIds(remoteIds: string[]): Set<string> {
+  const merged = new Set<string>(getDeletedBookIds());
+  for (const id of remoteIds) {
+    if (typeof id === 'string' && id) merged.add(id);
+  }
+  const arr = Array.from(merged);
+  writeDeletedBookIds(arr);
   return new Set(arr.slice(-500));
 }
 
@@ -189,6 +229,7 @@ export async function deleteBook(
     const annReq = index.getAllKeys(id);
 
     if (!keepNotes && !keepFile) {
+      recordDeletedBookId(id);
       booksStore.delete(id);
       annReq.onsuccess = () => {
         for (const key of annReq.result) {
@@ -229,6 +270,7 @@ export async function deleteBook(
           nativePath: undefined,
         });
       } else {
+        recordDeletedBookId(id);
         booksStore.delete(id);
       }
     };
@@ -1362,6 +1404,7 @@ export async function exportLanSyncStateJson(): Promise<string> {
     version: 2,
     exportedAt: Date.now(),
     books: slimBooks,
+    deletedBookIds: getDeletedBookIds(),
     shelves,
     annotations,
     deletedAnnotationIds: getDeletedAnnotationIds(),
@@ -1430,21 +1473,27 @@ export async function applyLanSyncCoversJson(jsonStr: string): Promise<number> {
 export async function mergeLanSyncStateJson(
   jsonStr: string,
   opts?: { preferRemoteNativePath?: boolean }
-): Promise<{ booksMerged: number; annotationsMerged: number; logsMerged: number }> {
+): Promise<{
+  booksMerged: number;
+  annotationsMerged: number;
+  logsMerged: number;
+  removedNativePaths: string[];
+}> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(jsonStr);
   } catch {
-    return { booksMerged: 0, annotationsMerged: 0, logsMerged: 0 };
+    return { booksMerged: 0, annotationsMerged: 0, logsMerged: 0, removedNativePaths: [] };
   }
 
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { booksMerged: 0, annotationsMerged: 0, logsMerged: 0 };
+    return { booksMerged: 0, annotationsMerged: 0, logsMerged: 0, removedNativePaths: [] };
   }
 
   const data = parsed as {
     empty?: boolean;
     books?: unknown;
+    deletedBookIds?: unknown;
     shelves?: unknown;
     annotations?: unknown;
     deletedAnnotationIds?: unknown;
@@ -1453,13 +1502,18 @@ export async function mergeLanSyncStateJson(
     achievements?: unknown;
   };
   if (data.empty) {
-    return { booksMerged: 0, annotationsMerged: 0, logsMerged: 0 };
+    return { booksMerged: 0, annotationsMerged: 0, logsMerged: 0, removedNativePaths: [] };
   }
 
   const rawDeletedIds = Array.isArray(data.deletedAnnotationIds)
     ? data.deletedAnnotationIds.filter((id): id is string => typeof id === 'string')
     : [];
   const deletedSet = mergeDeletedAnnotationIds(rawDeletedIds);
+
+  const rawDeletedBookIds = Array.isArray(data.deletedBookIds)
+    ? data.deletedBookIds.filter((id): id is string => typeof id === 'string')
+    : [];
+  const deletedBookSet = mergeDeletedBookIds(rawDeletedBookIds);
 
   const rawBooks = Array.isArray(data.books) ? data.books : [];
   const rawShelves = Array.isArray(data.shelves) ? data.shelves : [];
@@ -1481,8 +1535,15 @@ export async function mergeLanSyncStateJson(
     const hashToBookId = new Map<string, string>();
     const pathToBookId = new Map<string, string>();
     const remoteToLocalBookId = new Map<string, string>();
+    const booksToDelete: string[] = [];
+    const candidateRemovedPaths = new Set<string>();
 
     for (const lb of localBooks) {
+      if (deletedBookSet.has(lb.id)) {
+        booksToDelete.push(lb.id);
+        if (lb.nativePath) candidateRemovedPaths.add(lb.nativePath);
+        continue;
+      }
       bookMap.set(lb.id, lb);
       if (lb.contentHash) hashToBookId.set(lb.contentHash, lb.id);
       if (lb.nativePath) pathToBookId.set(lb.nativePath, lb.id);
@@ -1493,6 +1554,7 @@ export async function mergeLanSyncStateJson(
       if (!item || typeof item !== 'object') continue;
       const r = item as Partial<BookRecord>;
       if (typeof r.id !== 'string' || !r.id || typeof r.title !== 'string') continue;
+      if (deletedBookSet.has(r.id)) continue;
 
       const format = r.format || 'epub';
       const fileSize = typeof r.fileSize === 'number' ? r.fileSize : 0;
@@ -1561,9 +1623,18 @@ export async function mergeLanSyncStateJson(
               : undefined;
 
       if (matchedLocalId) {
+        if (deletedBookSet.has(matchedLocalId)) continue;
         remoteToLocalBookId.set(normalizedRemote.id, matchedLocalId);
         const existingLocal = bookMap.get(matchedLocalId)!;
         const mergedBook = mergeBookPair(existingLocal, normalizedRemote, opts);
+        if (
+          existingLocal.nativePath &&
+          mergedBook.isRemoved &&
+          !mergedBook.fileKept &&
+          !mergedBook.nativePath
+        ) {
+          candidateRemovedPaths.add(existingLocal.nativePath);
+        }
         bookMap.set(matchedLocalId, mergedBook);
         if (mergedBook.nativePath) {
           pathToBookId.set(mergedBook.nativePath, matchedLocalId);
@@ -1758,13 +1829,18 @@ export async function mergeLanSyncStateJson(
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(
-        ['books', 'shelves', 'annotations', 'readingLogs', 'settings'],
+        ['books', 'bookBlobs', 'shelves', 'annotations', 'readingLogs', 'settings'],
         'readwrite'
       );
       tx.onerror = () => reject(tx.error);
       tx.oncomplete = () => resolve();
 
       const bookStore = tx.objectStore('books');
+      const blobStore = tx.objectStore('bookBlobs');
+      for (const delBookId of booksToDelete) {
+        bookStore.delete(delBookId);
+        blobStore.delete(delBookId);
+      }
       for (const b of bookMap.values()) {
         bookStore.put(b);
       }
@@ -1795,7 +1871,16 @@ export async function mergeLanSyncStateJson(
       }
     });
 
-    return { booksMerged, annotationsMerged, logsMerged };
+    const stillUsedPaths = new Set(
+      Array.from(bookMap.values())
+        .map((b) => b.nativePath)
+        .filter((p): p is string => Boolean(p))
+    );
+    const removedNativePaths = Array.from(candidateRemovedPaths).filter(
+      (p) => !stillUsedPaths.has(p)
+    );
+
+    return { booksMerged, annotationsMerged, logsMerged, removedNativePaths };
   } finally {
     suppressMutateNotify = false;
   }

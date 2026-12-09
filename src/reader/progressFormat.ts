@@ -88,3 +88,71 @@ export function previewProgressAtFraction(
   const fullText = ratioText ? `${ratioText} · ${percent}%` : `${percent}%`;
   return { current, total, percent, ratioText, fullText, unit };
 }
+
+export const FOLIATE_SIZE_PER_LOCATION = 1500;
+
+export interface TocPageNumberInput {
+  sectionIndex: number | null;
+  sectionTotal: number;
+  isPageBased: boolean;
+  locationTotal?: number;
+  sectionPrefixSize?: number;
+  totalSize?: number;
+  sectionFraction?: number;
+}
+
+/** Compute the starting display page number for a TOC entry on the active progress scale. */
+export function computeTocPageNumber(input: TocPageNumberInput): number | null {
+  if (typeof input.sectionIndex !== 'number' || !Number.isFinite(input.sectionIndex)) {
+    return null;
+  }
+  const idx = Math.floor(input.sectionIndex);
+  if (idx < 0) return null;
+
+  const sectionTotal =
+    typeof input.sectionTotal === 'number' && Number.isFinite(input.sectionTotal)
+      ? Math.floor(input.sectionTotal)
+      : 0;
+  if (sectionTotal > 0 && idx >= sectionTotal) {
+    return null;
+  }
+
+  if (input.isPageBased) {
+    if (sectionTotal <= 0) return idx + 1;
+    return Math.min(sectionTotal, Math.max(1, idx + 1));
+  }
+
+  const hasExplicitLocTotal =
+    typeof input.locationTotal === 'number' && Number.isFinite(input.locationTotal) && input.locationTotal > 0;
+  const hasValidTotalSize =
+    typeof input.totalSize === 'number' && Number.isFinite(input.totalSize) && input.totalSize > 0;
+
+  const locTotal = hasExplicitLocTotal
+    ? Math.floor(input.locationTotal!)
+    : hasValidTotalSize
+      ? Math.ceil(input.totalSize! / FOLIATE_SIZE_PER_LOCATION)
+      : 0;
+
+  if (locTotal > 0) {
+    if (
+      typeof input.sectionPrefixSize === 'number' &&
+      Number.isFinite(input.sectionPrefixSize) &&
+      input.sectionPrefixSize >= 0 &&
+      hasValidTotalSize &&
+      Math.ceil(input.totalSize! / FOLIATE_SIZE_PER_LOCATION) === locTotal
+    ) {
+      const rawLoc = Math.floor(input.sectionPrefixSize / FOLIATE_SIZE_PER_LOCATION);
+      return Math.min(locTotal, Math.max(1, rawLoc + 1));
+    }
+    if (typeof input.sectionFraction === 'number' && Number.isFinite(input.sectionFraction)) {
+      const clamped = clampFraction(input.sectionFraction);
+      return Math.min(locTotal, Math.max(1, Math.floor(clamped * locTotal) + 1));
+    }
+  }
+
+  if (sectionTotal > 0) {
+    return Math.min(sectionTotal, Math.max(1, idx + 1));
+  }
+
+  return null;
+}
