@@ -25,7 +25,10 @@ import java.util.Collections
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONObject
@@ -46,7 +49,9 @@ class WifiTransferServer(
         private const val MAX_HEADER_BYTES = 64 * 1024
         private const val MAX_REQUEST_TARGET_LEN = 4096
         private const val MAX_FILE_PARAM_LEN = 1024
-        private const val MAX_SYNC_BODY_BYTES = 30L * 1024 * 1024
+        private const val MAX_SYNC_BODY_BYTES = 5L * 1024 * 1024
+        private const val MAX_WORKER_THREADS = 24
+        private const val MAX_QUEUED_CONNECTIONS = 48
         private const val STREAM_BUFFER_SIZE = 65536
         private const val HEADER_READ_TIMEOUT_MS = 10_000
         private const val BODY_SOCKET_TIMEOUT_MS = 30_000
@@ -183,7 +188,15 @@ class WifiTransferServer(
         port = boundPort
         running.set(true)
 
-        val pool = Executors.newCachedThreadPool()
+        val pool = ThreadPoolExecutor(
+            4,
+            MAX_WORKER_THREADS,
+            60L,
+            TimeUnit.SECONDS,
+            LinkedBlockingQueue<Runnable>(MAX_QUEUED_CONNECTIONS)
+        ).apply {
+            allowCoreThreadTimeOut(true)
+        }
         executor = pool
 
         val thread = Thread({
@@ -194,7 +207,24 @@ class WifiTransferServer(
                         client.close()
                         break
                     }
-                    pool.execute { handleClient(client) }
+                    try {
+                        pool.execute { handleClient(client) }
+                    } catch (_: RejectedExecutionException) {
+                        try {
+                            sendJson(
+                                client.getOutputStream(),
+                                503,
+                                "Service Unavailable",
+                                """{"ok":false,"error":"Server busy"}"""
+                            )
+                        } catch (_: Exception) {
+                        } finally {
+                            try {
+                                client.close()
+                            } catch (_: IOException) {
+                            }
+                        }
+                    }
                 } catch (e: IOException) {
                     if (running.get()) {
                         Log.w(TAG, "Accept error: ${e.message}")
@@ -312,9 +342,9 @@ class WifiTransferServer(
                 isRead && (path == "/upload" || path == "/portal" || path == "/upload.html") -> servePortalHtml(output, isHead)
                 isRead && path == "/api/ping" -> {
                     val ver = try {
-                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.2.16"
+                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.2.17"
                     } catch (_: Exception) {
-                        "2.2.16"
+                        "2.2.17"
                     }
                     sendJson(output, 200, "OK", """{"ok":true,"app":"YueJian","mode":"lan-host","version":"${jsonEscape(ver)}"}""", isHead)
                 }
@@ -808,15 +838,24 @@ class WifiTransferServer(
             output.flush()
         }
 
-        val bodyBytes = ByteArray(contentLength.toInt())
-        var offset = 0
-        while (offset < bodyBytes.size) {
-            val read = input.read(bodyBytes, offset, bodyBytes.size - offset)
-            if (read == -1) {
-                throw EOFException("Unexpected EOF reading sync payload")
+        val bodyBaos = ByteArrayOutputStream(minOf(contentLength.toInt(), 65536))
+        val chunkBuf = ByteArray(8192)
+        var remaining = contentLength
+        try {
+            while (remaining > 0L) {
+                val toRead = minOf(chunkBuf.size.toLong(), remaining).toInt()
+                val read = input.read(chunkBuf, 0, toRead)
+                if (read == -1) {
+                    throw EOFException("Unexpected EOF reading sync payload ($remaining bytes remaining)")
+                }
+                bodyBaos.write(chunkBuf, 0, read)
+                remaining -= read
             }
-            offset += read
+        } catch (_: SocketTimeoutException) {
+            sendJson(output, 408, "Request Timeout", """{"ok":false,"error":"Request body timeout"}""")
+            return
         }
+        val bodyBytes = bodyBaos.toByteArray()
 
         val jsonText = String(bodyBytes, StandardCharsets.UTF_8).trim()
         val parsed = try {
@@ -866,29 +905,92 @@ class WifiTransferServer(
             }
         }
 
+        val incomingAnnIds = HashSet<String>()
+        val annsArr = parsed.optJSONArray("annotations")
+        if (annsArr != null) {
+            for (i in 0 until annsArr.length()) {
+                val aid = annsArr.optJSONObject(i)?.optString("id", "")?.trim() ?: ""
+                if (aid.isNotEmpty()) incomingAnnIds.add(aid)
+            }
+        }
+
+        val declaredDeletedAnnIds = HashSet<String>()
+        val delAnnArr = parsed.optJSONArray("deletedAnnotationIds")
+        if (delAnnArr != null) {
+            for (i in 0 until delAnnArr.length()) {
+                val did = delAnnArr.optString(i, "").trim()
+                if (did.isNotEmpty()) declaredDeletedAnnIds.add(did)
+            }
+        }
+
+        val effectiveIncomingBookIds = incomingIds.filterTo(HashSet()) { it !in declaredDeletedIds }
+        val effectiveIncomingAnnIds = incomingAnnIds.filterTo(HashSet()) { it !in declaredDeletedAnnIds }
+
         val encoded = jsonText.toByteArray(StandardCharsets.UTF_8)
         val wipeBlocked = synchronized(syncLock) {
-            val existingIds = HashSet<String>()
+            val prevDeletedBookIds = HashSet<String>()
+            val existingBookIds = HashSet<String>()
+            val prevDeletedAnnIds = HashSet<String>()
+            val existingAnnIds = HashSet<String>()
+
             if (syncStateFile.exists() && syncStateFile.isFile) {
                 try {
-                    val prevArr = org.json.JSONObject(String(syncStateFile.readBytes(), StandardCharsets.UTF_8))
-                        .optJSONArray("books")
+                    val prevObj = org.json.JSONObject(String(syncStateFile.readBytes(), StandardCharsets.UTF_8))
+                    val prevDelBookArr = prevObj.optJSONArray("deletedBookIds")
+                    if (prevDelBookArr != null) {
+                        for (i in 0 until prevDelBookArr.length()) {
+                            val did = prevDelBookArr.optString(i, "").trim()
+                            if (did.isNotEmpty()) prevDeletedBookIds.add(did)
+                        }
+                    }
+                    val prevArr = prevObj.optJSONArray("books")
                     if (prevArr != null) {
                         for (i in 0 until prevArr.length()) {
                             val pid = prevArr.optJSONObject(i)?.optString("id", "")?.trim() ?: ""
-                            if (pid.isNotEmpty()) existingIds.add(pid)
+                            if (pid.isNotEmpty() && pid !in prevDeletedBookIds) {
+                                existingBookIds.add(pid)
+                            }
+                        }
+                    }
+                    val prevDelAnnArr = prevObj.optJSONArray("deletedAnnotationIds")
+                    if (prevDelAnnArr != null) {
+                        for (i in 0 until prevDelAnnArr.length()) {
+                            val did = prevDelAnnArr.optString(i, "").trim()
+                            if (did.isNotEmpty()) prevDeletedAnnIds.add(did)
+                        }
+                    }
+                    val prevAnnArr = prevObj.optJSONArray("annotations")
+                    if (prevAnnArr != null) {
+                        for (i in 0 until prevAnnArr.length()) {
+                            val aid = prevAnnArr.optJSONObject(i)?.optString("id", "")?.trim() ?: ""
+                            if (aid.isNotEmpty() && aid !in prevDeletedAnnIds) {
+                                existingAnnIds.add(aid)
+                            }
                         }
                     }
                 } catch (_: Exception) {
                     // ignore unreadable existing snapshot
                 }
             }
-            val missingExisting = existingIds.count { it !in incomingIds && it !in declaredDeletedIds }
-            val suspiciousDrop =
-                (existingIds.isNotEmpty() && incomingIds.isEmpty()) ||
-                    (existingIds.size >= 5 &&
-                        (incomingIds.size * 10 < existingIds.size * 3 || missingExisting >= 5))
-            if (suspiciousDrop) {
+
+            val newlyDeletedBooks = declaredDeletedIds.count { it in existingBookIds && it !in prevDeletedBookIds }
+            val missingExistingBooks = existingBookIds.count { it !in effectiveIncomingBookIds }
+            val suspiciousBookDrop =
+                (existingBookIds.isNotEmpty() && effectiveIncomingBookIds.isEmpty()) ||
+                    (existingBookIds.size >= 5 &&
+                        (effectiveIncomingBookIds.size * 10 < existingBookIds.size * 3 ||
+                            missingExistingBooks >= 5 ||
+                            newlyDeletedBooks >= 5))
+
+            val newlyDeletedAnns = declaredDeletedAnnIds.count { it in existingAnnIds && it !in prevDeletedAnnIds }
+            val missingExistingAnns = existingAnnIds.count { it !in effectiveIncomingAnnIds }
+            val suspiciousAnnDrop =
+                existingAnnIds.size >= 10 &&
+                    (effectiveIncomingAnnIds.size * 10 < existingAnnIds.size * 5 ||
+                        missingExistingAnns >= 10 ||
+                        newlyDeletedAnns >= 10)
+
+            if (suspiciousBookDrop || suspiciousAnnDrop) {
                 true
             } else {
                 syncStateFile.parentFile?.mkdirs()

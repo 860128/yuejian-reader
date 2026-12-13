@@ -156,6 +156,8 @@ function ensureProfileStyles(): void {
       display: flex;
       align-items: center;
       gap: 12px;
+      min-width: 0;
+      flex: 1;
     }
     .yj-profile-circle-icon {
       width: 42px;
@@ -209,6 +211,7 @@ function ensureProfileStyles(): void {
       font-size: 15px;
       letter-spacing: 2px;
       line-height: 1.25;
+      white-space: nowrap;
     }
     .yj-profile-main-title {
       font-size: 16px;
@@ -220,6 +223,7 @@ function ensureProfileStyles(): void {
       align-items: center;
       gap: 10px;
       text-align: right;
+      flex-shrink: 0;
     }
     .yj-profile-duration-total {
       font-size: 17px;
@@ -566,7 +570,7 @@ export class ProfileView {
     const achRankLabel = achSummary ? `Lv.${achSummary.rank.level} ${achSummary.rank.title}` : '离线私人书房';
     const achIconsPreview = (achSummary?.items ?? [])
       .filter((i) => i.unlocked)
-      .slice(0, 5)
+      .slice(0, 4)
       .map((i) => i.icon)
       .join('');
 
@@ -613,9 +617,9 @@ export class ProfileView {
       <div class="yj-profile-main-card" id="yj-prof-achievements-card" role="button" tabindex="0">
         <div class="yj-profile-main-left">
           <div class="yj-profile-circle-icon gold" style="font-size:21px;">🏆</div>
-          <div>
+          <div style="min-width:0;">
             <div class="yj-profile-main-title">成就与勋章</div>
-            <div class="yj-profile-duration-month">${achPoints} 成就点 · ${escapeHtml(achRankLabel)}</div>
+            <div class="yj-profile-duration-month" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${achPoints} 点 · ${escapeHtml(achRankLabel)}</div>
           </div>
         </div>
         <div class="yj-profile-main-right">
@@ -637,7 +641,7 @@ export class ProfileView {
           </div>
           <div class="yj-profile-grid-text">
             <div class="yj-profile-grid-title">在读</div>
-            <div class="yj-profile-grid-sub">${unreadCount > 0 ? `已开读 ${readingCount} 本 · 未读 ${unreadCount} 本` : `已开读 ${readingCount} 本`}</div>
+            <div class="yj-profile-grid-sub">${unreadCount > 0 ? `在读 ${readingCount} · 未读 ${unreadCount}` : `已开读 ${readingCount} 本`}</div>
           </div>
         </button>
 

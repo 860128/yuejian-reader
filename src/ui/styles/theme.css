@@ -356,6 +356,8 @@ body.yj-has-lan-bar .yj-bookshelf-container {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .yj-icon-btn.active {
   background: var(--yj-primary);

@@ -364,7 +364,7 @@ export class ReaderView {
         <button id="yj-rd-back" class="yj-icon-btn">← 返回</button>
         <div style="font-weight:700; font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(this.book.title)}</div>
       </div>
-      <div style="display:flex; align-items:center; gap:6px;">
+      <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
         <button id="yj-rd-finish" class="yj-icon-btn ${this.book.isFinished ? 'active' : ''}" title="标记读完">${this.book.isFinished ? '✓ 已读完' : '读完'}</button>
         <button id="yj-rd-search" class="yj-icon-btn" title="书内搜索">🔍</button>
         <button id="yj-rd-para-mode" class="yj-icon-btn ${this.settings.showQidianBadges ? 'active' : ''}" title="显示/隐藏段尾本章说气泡">段评</button>

@@ -817,7 +817,7 @@
         } else if (task.status === 'done') {
           bar.style.width = '100%';
           bar.classList.add('done');
-          statusWrap.innerHTML = '<span class="status-pill status-done">已存入手机书架</span>';
+          statusWrap.innerHTML = '<span class="status-pill status-done">已传至手机（亮屏打开阅见自动入库）</span>';
           task.speedEl.textContent = task.speedText || '传输完成';
         } else if (task.status === 'error') {
           bar.classList.add('error');

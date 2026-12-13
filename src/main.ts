@@ -98,10 +98,6 @@ class YueJianApp {
   }
 
   public async init(): Promise<void> {
-    if (isNativeAndroid()) {
-      void StatusBar.setStyle({ style: Style.Light }).catch(() => {});
-    }
-
     await seedSampleBooksIfNeeded();
     const { orphanNativePaths } = await backfillBooksV2Metadata();
     if (isNativeAndroid() && orphanNativePaths.length > 0) {
@@ -378,8 +374,12 @@ class YueJianApp {
 
   private async syncAppTheme(): Promise<void> {
     const settings = await getReaderSettings();
+    const isDark = settings.theme === 'dark';
     document.body.classList.remove('app-dark', 'app-sepia', 'app-mist');
-    if (settings.theme === 'dark') document.body.classList.add('app-dark');
+    if (isDark) document.body.classList.add('app-dark');
+    if (isNativeAndroid()) {
+      void StatusBar.setStyle({ style: isDark ? Style.Dark : Style.Light }).catch(() => {});
+    }
   }
 
   private async drainPendingAndOrphanedUploads(

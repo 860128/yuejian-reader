@@ -1404,6 +1404,7 @@ export class ReadingStatsView {
   private computeAuthorWeights(): WordCloudEntry[] {
     const map = new Map<string, number>();
     for (const book of this.books) {
+      if (book.id.startsWith('book_sample_')) continue;
       const author = (book.author || '').trim();
       if (!author || author === '未知作者') continue;
       const w = this.getBookActivityWeight(book);
@@ -1418,6 +1419,7 @@ export class ReadingStatsView {
   private computePublisherCategoryWeights(): WordCloudEntry[] {
     const map = new Map<string, number>();
     for (const book of this.books) {
+      if (book.id.startsWith('book_sample_')) continue;
       const w = this.getBookActivityWeight(book);
       const pub = (book.publisher || '').trim();
       const cat = (book.category || '').trim();

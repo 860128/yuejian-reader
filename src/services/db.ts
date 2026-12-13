@@ -1536,6 +1536,7 @@ export async function mergeLanSyncStateJson(
     const pathToBookId = new Map<string, string>();
     const remoteToLocalBookId = new Map<string, string>();
     const booksToDelete: string[] = [];
+    const blobIdsToInvalidate = new Set<string>();
     const candidateRemovedPaths = new Set<string>();
 
     for (const lb of localBooks) {
@@ -1634,6 +1635,14 @@ export async function mergeLanSyncStateJson(
           !mergedBook.nativePath
         ) {
           candidateRemovedPaths.add(existingLocal.nativePath);
+        }
+        if (
+          (existingLocal.nativePath &&
+            mergedBook.nativePath &&
+            existingLocal.nativePath !== mergedBook.nativePath) ||
+          (mergedBook.isRemoved && !mergedBook.fileKept)
+        ) {
+          blobIdsToInvalidate.add(matchedLocalId);
         }
         bookMap.set(matchedLocalId, mergedBook);
         if (mergedBook.nativePath) {
@@ -1840,6 +1849,9 @@ export async function mergeLanSyncStateJson(
       for (const delBookId of booksToDelete) {
         bookStore.delete(delBookId);
         blobStore.delete(delBookId);
+      }
+      for (const blobId of blobIdsToInvalidate) {
+        blobStore.delete(blobId);
       }
       for (const b of bookMap.values()) {
         bookStore.put(b);

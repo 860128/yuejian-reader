@@ -76,7 +76,7 @@ const COVER_PALETTES: Array<[string, string]> = [
   ['#334155', '#0F172A'],
 ];
 
-export async function generateTypographyCover(title: string, author: string, format = 'EPUB'): Promise<string> {
+export async function generateTypographyCover(title: string, author: string, _format = 'EPUB'): Promise<string> {
   const canvas = document.createElement('canvas');
   canvas.width = 300;
   canvas.height = 420;
@@ -99,25 +99,19 @@ export async function generateTypographyCover(title: string, author: string, for
   ctx.lineWidth = 3;
   ctx.strokeRect(20, 20, 260, 380);
 
-  ctx.fillStyle = 'rgba(255,255,255,0.18)';
-  ctx.fillRect(36, 42, 74, 24);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = 'bold 12px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(format.toUpperCase(), 73, 54);
-
   ctx.fillStyle = '#FFFFFF';
   ctx.font = 'bold 24px "PingFang SC", system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
   const wrapped = wrapText(ctx, title, 224);
-  const startY = 200 - ((wrapped.length - 1) * 34) / 2;
+  const startY = 185 - ((wrapped.length - 1) * 34) / 2;
   wrapped.forEach((line, i) => {
     ctx.fillText(line, 150, startY + i * 34);
   });
 
   ctx.font = '15px "PingFang SC", system-ui, sans-serif';
   ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
-  ctx.fillText((author || '本地导入').slice(0, 18), 150, 360);
+  ctx.fillText((author || '本地导入').slice(0, 18), 150, 318);
 
   return canvas.toDataURL('image/webp', 0.84);
 }
@@ -435,7 +429,7 @@ export async function ingestBookFile(opts: {
       category: isMangaMode ? '漫画绘本' : archived.category || category,
       publisher: extracted.publisher || archived.publisher,
       wordCount,
-      notesCount: existingAnns.length,
+      notesCount: existingAnns.reduce((acc, curr) => acc + (curr.thoughts?.length || 0), 0),
       addedAt: now,
       lastReadAt: now,
       isRemoved: false,
