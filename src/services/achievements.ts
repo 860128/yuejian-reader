@@ -642,7 +642,7 @@ export const ACHIEVEMENT_CATALOG: AchievementDef[] = [
     points: 20,
     icon: '⚔️',
     title: '漫画战神',
-    desc: '收集 ≥ 10 卷漫画（比如一整套《漂流教室》），分镜比台词还熟。',
+    desc: '收集 ≥ 10 卷漫画（比如一整套《鬼灭之刃》），分镜比台词还熟。',
     rewardTitle: '漫画战神',
     target: 10,
     unit: '卷',

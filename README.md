@@ -1,102 +1,161 @@
-# 阅见 (YueJian) v2.0 — 精仿微信读书离线版 Android 客户端
+﻿# 阅见 (YueJian) — 私人离线书房
 
-专为电子书与漫画重度收藏者打造的 **100% 离线本地化** Android 阅读器（基于 Capacitor + TypeScript + `foliate-js` + PDF.js + Kotlin 原生局域网传书插件），彻底突破 500 本书架容量限制，并去掉商业会员、充值币与冗余社交模块，高保真复刻微信读书核心书架与阅读统计体验。
-
----
-
-## 核心特性（v2.0）
-
-1. **精仿微信读书书架（无上限容量）**
-   - 顶部集成「搜书/全书检索 + WiFi传书」胶囊条、`⊕ 导入` 与 `✓ 选择` 批量管理。
-   - 完整支持 **默认 / 进度 / 书名 / 分类 / 字数 / 书单** 标签切换：
-     - **封面「读完」角标**：读完的书籍右上角展示橙色「读完」标签（支持进度达 98% 自动提示或长按/详情卡手动标记）。
-     - **三层叠放书堆视图**：「进度」分为 `尚未阅读 / 刚开始读 / 正在阅读 / 已读完`，点进子页在封面下方显示精确百分比（`1%`、`2%`…）。
-     - **离线智能分类 & 字数估算**：导入时自动归类为 `文学小说 / 历史传记 / 社科哲学 / 经管商业 / 心理成长 / 科幻悬疑 / 科普技术 / 漫画绘本 / PDF资料 / 其他`（支持手动一键改类）。
-2. **纯净「我」与「我的阅读」时长统计中心**
-   - 彻底去除会员、书友社交、福利与排行榜，仅保留 **阅读时长**、**在读**、**读完**、**笔记**、**书单** 与全量 JSON/Markdown 备份。
-   - **专注阅读计时引擎**（`readingTracker.ts`）：仅在活跃阅读时记录每日分书时长。
-   - **5 段统计面板**（`周 / 月 / 年 / 总 / 阅历`）：含蓝色圆角渐变柱状图、年度报告卡片、阅读日历热力图、偏好作者 & 出版社/分类蓝色词云、以及单机阅读勋章。
-2. **局域网 WiFi 传书（电脑拖拽批量秒传）**
-   - 内置纯 Kotlin 嵌入式 HTTP 服务器（`WifiTransferServer.kt`，默认端口 `8899`），64KB 二进制流式写入手机存储，零 OOM 传输百兆大体积 PDF / 漫画，并支持手机端系统文件多选导入。
-3. **全格式支持**
-   - **EPUB**（流式排版 & 固定版式漫画）、**PDF**（PDF.js 高清缩放 + 全文检索）、**MOBI**、**AZW3 / KF8**、**FB2**、**CBZ 漫画**、**TXT**（`txtBookAdapter.ts` 自动识别 UTF-8 / GB18030 / GBK / UTF-16 编码并正则分章）。
-4. **微信读书式划线 + 起点「本章说」段评**
-   - 支持 5 色马克笔高亮、波浪线、下划线，不修改原书 DOM，通过独立透明覆盖层（`QidianOverlay.ts`）在段尾显示 `💬 N` 气泡与楼层式追评抽屉。
-   - 漫画 / PDF 固定版式支持右下角 **`💬 本页说`** 批注；全局「笔记」中心支持聚合检索、原位跳转与导出 Markdown / JSON 备份。
-5. **漫画阅读三件套（条漫 / 大跨页拼接 / 增强控制）**
-   - **条漫模式**（`MangaScrollView.ts`）：基于 `IntersectionObserver` 虚拟窗口的上下连续滚动瀑布流。
-   - **大跨页拼接**（`MangaSpreadModal.ts`）：左下角 **`📖 拼跨页`** 一键将当前页与上/下一页 0 缝隙拼接成双页全景，支持 **左右互换**、**上下页切换**、**横屏 90° 全景旋转** 与双指缩放平移。
-   - **传统漫画增强**（`MangaController.ts`）：日漫右翻左（RTL）、全屏去白边沉浸黑底、双指无级缩放（1x–4x）与双击放大。
-6. **3D 仿真书页卷曲翻页**
-   - 自研 Canvas 2D 真实纸张卷曲引擎（`PageCurlEngine.ts`），支持点击自动卷页与手势跟手拖拽折角/卷曲，透出底层真实目标页面并带背面透印与柱面光影；可在设置中自由切换 **仿真翻页 / 左右滑动 / 无动画 / 上下滚动**。
-7. **跨全书库全文搜索**
-   - 支持搜索全书库正文及笔记并直达段落，阅读器底部浮动导航条支持 **上一处 / 下一处 / 下一段/翻页**。
+> **当前版本**：`v2.2.17`（Android `versionCode 42`）  
+> **包名**：`com.yuejian.reader`（Android `minSdk 23` / `targetSdk 35`）  
+> **开源协议**：[GNU General Public License v3.0 (GPL-3.0)](./LICENSE)  
+> **定位**：**100% 离线本地化**的 Android 电子书与漫画阅读器，支持「**手机当主机、电脑浏览器同局域网直连大屏阅读与双向同步**」。
 
 ---
 
-## 目录与模块架构（供开发者 / AI 代理快速定位）
+## 核心特性
+
+1. **无限书架与离线分类管理**
+   - 无藏书上限，彻底移除商业会员、充值币与冗余社交模块，支持 **默认 / 进度 / 书名 / 分类 / 字数 / 书单** 六视图与三层叠放进度书堆。
+   - 导入时离线自动分类（`文学小说 / 历史传记 / 社科哲学 / 经管商业 / 心理成长 / 科幻悬疑 / 科普技术 / 漫画绘本 / PDF资料 / 其他`）、估算字数、提取封面或生成排版封面。
+   - 支持 **仅移出书架（保留本地文件）** 与 **删除本地副本（保留笔记与统计）**，重新导入同一本书时自动恢复历史笔记与阅读进度。
+
+2. **全格式阅读与排版引擎**
+   - 支持 **EPUB（流式与固定版式）、PDF、MOBI、AZW3 / KF8、FB2、CBZ 漫画、TXT**（`txtBookAdapter.ts` 自动识别 UTF-8 / UTF-16 / GB18030 / GBK 并正则切章）。
+   - **默认保留原书自带字体**，仅在用户主动选择内置字体（宋体 / 楷体 / 黑体）时覆盖。
+   - 支持 **3D 仿真卷曲 / 左右滑动 / 无动画 / 上下滚动** 四种翻页模式，支持跨全书库全文检索与段落直达。
+   - **目录交互优化**：当前所在章高亮并显示进度百分比；每章右侧对齐显示起始页码（EPUB/TXT 按位置比例映射，PDF/漫画按物理页 `1..N`）。
+   - **50% / 80% 动态剩余时长提醒**（`readingMilestone.ts`）：结合当前会话有效阅读速度自适应预估本卷/本书剩余阅读分钟数。
+
+3. **微信式划线批注 & 起点式「本章说」**
+   - 支持 5 色高亮、单波浪线、下划线，不篡改原书 DOM；通过独立透明覆盖层（`QidianOverlay.ts`）在段尾渲染 `💬 N` 气泡与楼层式追评抽屉；固定版式（漫画 / PDF）支持右下角 **`💬 本页说`**。
+   - 全局「笔记」中心：最近划线书籍置顶，书内支持 **按章节 / 按最新** 切换，支持导出 Markdown 与全量 JSON 备份。
+
+4. **漫画阅读三件套**
+   - **条漫连续滚动模式**（`MangaScrollView.ts`）：基于 `IntersectionObserver` 的虚拟窗口上下连续瀑布流。
+   - **大跨页无缝拼接**（`MangaSpreadModal.ts`）：支持双页 0 缝隙拼接、左右互换、上下页切换、90° 横屏旋转及双指缩放平移。
+   - **日漫控制增强**（`MangaController.ts`）：RTL 右翻左、全屏去白边沉浸黑底、双指无级缩放（1x–4x）与缩放记忆。
+
+5. **阅读统计与单机成就馆**
+   - **5 段统计视图**（`周 / 月 / 年 / 总 / 阅历`）：每日柱状图、年度报告、阅读日历热力图、偏好作者 & 分类词云。
+   - **单机成就馆**：内置 **42 枚**纯单机离线成就与多级中国文学读书境界称号。
+
+6. **手机当主机 + 电脑端局域网直连联动**
+   - 手机内置 Kotlin 嵌入式 HTTP 服务（默认端口 `8899`，配合 `LanHostForegroundService` 前台保活），电脑同 Wi-Fi 浏览器访问手机局域网地址即可直接大屏阅读手机上的全部书籍。
+   - 阅读进度、划线批注与删除操作（通过 `deletedBookIds` 墓碑）双向同步；服务端支持 `Range` `206 Partial Content` 分片流、`ETag` `304 Not Modified` 封面缓存、`HEAD` 响应、`Host` 校验防 DNS Rebinding、同源防 CSRF 及书目骤降保护。
+
+---
+
+## 技术栈与目录结构
+
+- **技术栈**：Capacitor 7 + TypeScript + Vite 6 + `foliate-js` / PDF.js + Android Kotlin
 
 ```text
 yuejian-reader/
 ├── public/
-│   ├── foliate-js/                 # 开源排版与解析内核（非 Vite 打包，运行时 ES Module 加载）
-│   └── wifi-portal-preview.html    # 电脑端 WiFi 传书页面（与 android assets 保持同步）
+│   ├── foliate-js/                         # 第三方开源排版解析内核（运行时 ES Module 加载）
+│   └── wifi-portal-preview.html            # 传书网页静态预览（与 android assets 保持同步）
 ├── src/
-│   ├── types/models.ts             # 全局数据模型接口 (BookRecord, AnnotationItem, ReaderSettings...)
-│   ├── main.ts                     # 应用入口、底部导航、Android 返回键与原生传书恢复
+│   ├── main.ts                             # 入口、底部导航、LAN 主/从模式调度、上传队列消费
+│   ├── types/models.ts                     # 核心数据模型 (BookRecord, AnnotationItem, ReaderSettings...)
 │   ├── services/
-│   │   ├── db.ts                   # IndexedDB 持久化与 Markdown / JSON 导出
-│   │   ├── bookIngest.ts           # 封面提取缩略图生成、格式探测与入库
-│   │   ├── txtBookAdapter.ts       # TXT 编码检测与章节目录分割适配器
-│   │   ├── globalSearch.ts         # 跨全书库增量全文检索引擎
-│   │   ├── nativeBridge.ts         # Capacitor 原生插件桥接 + Web 降级适配
-│   │   └── sampleBooks.ts          # 首次启动内置引导书与漫画演示画册生成器
+│   │   ├── db.ts                           # IndexedDB 持久化、双向合并、deletedBookIds 墓碑与导出
+│   │   ├── lanSync.ts                      # 手机/电脑 LAN 轮询推送、keepalive 64KB 保护、封面 ETag 缓存
+│   │   ├── bookIngest.ts                   # 指纹计算、元数据与封面提取、入库去重/恢复
+│   │   ├── bookClassifier.ts               # 离线分类、文件名清洗与字数估算
+│   │   ├── txtBookAdapter.ts               # TXT 编码检测与章节目录构建
+│   │   ├── globalSearch.ts                 # 全书库全文检索
+│   │   ├── readingTracker.ts               # 活跃阅读计时器
+│   │   ├── achievements.ts                 # 42 项单机成就与境界称号引擎
+│   │   ├── nativeBridge.ts                 # Capacitor 原生插件桥接 + 电脑端降级读取
+│   │   ├── uploadQueue.ts                  # 原生串行入库队列与孤儿文件扫描
+│   │   └── sampleBooks.ts                  # 内置引导示例书生成器
 │   ├── reader/
-│   │   ├── FoliateEngine.ts        # <foliate-view> 封装、主题注入、选区与坐标映射
-│   │   ├── QidianOverlay.ts        # 微信划线渲染与起点「本章说」段尾气泡覆盖层
-│   │   ├── MangaController.ts      # RTL、去白边与双指缩放平移手势控制
-│   │   ├── MangaScrollView.ts      # 漫画/PDF 上下连续滚动（条漫模式）虚拟化引擎
-│   │   ├── MangaSpreadModal.ts     # 漫画大跨页双页无缝拼接与 90° 横屏旋转查看器
-│   │   └── PageCurlEngine.ts       # 60fps Canvas 2D 真实 3D 书页卷曲翻页引擎
+│   │   ├── FoliateEngine.ts                # <foliate-view> 封装、字体注入、目录解析、选区/坐标映射
+│   │   ├── progressFormat.ts               # 进度读写格式化与目录章节起始页码计算
+│   │   ├── QidianOverlay.ts                # 划线样式与段尾「本章说」覆盖层
+│   │   ├── readingMilestone.ts             # 50%/80% 动态剩余时长里程碑提醒
+│   │   ├── scrolledNav.ts                  # 滚动模式边界防误触切章保护
+│   │   ├── MangaController.ts              # 漫画 RTL、去白边与双指缩放
+│   │   ├── MangaScrollView.ts              # 条漫虚拟滚动引擎
+│   │   ├── MangaSpreadModal.ts             # 大跨页双页拼接与横屏查看器
+│   │   └── PageCurlEngine.ts               # Canvas 2D 3D 书页卷曲翻页引擎
 │   └── ui/
-│       ├── BookshelfView.ts        # 无限书架、分组、批量管理与搜索入口
-│       ├── ReaderView.ts           # 阅读器主壳层、HUD、设置/漫画/本章说抽屉
-│       ├── WifiTransferModal.ts    # WiFi 传书二维码弹窗与实时入库列表
-│       ├── GlobalSearchModal.ts    # 跨书全文检索结果流式展示界面
-│       ├── NotesHubView.ts         # 全局笔记与想法中心
-│       └── styles/theme.css        # 微信读书风主题与移动端安全区样式
-├── native-android-src/             # Kotlin 原生代码备份镜像
-└── android/                        # Capacitor Android 工程
-    ├── app/build.gradle            # 应用配置（包名 com.yuejian.reader）
-    ├── app/src/main/assets/wifi-portal.html
-    └── app/src/main/java/com/yuejian/reader/
-        ├── MainActivity.kt
-        ├── YueJianNativePlugin.kt
-        └── WifiTransferServer.kt
+│       ├── BookshelfView.ts                # 无限书架、分组、书堆、批量管理
+│       ├── ReaderView.ts                   # 阅读器壳层、HUD、目录/设置/笔记抽屉
+│       ├── NotesHubView.ts                 # 全局笔记中心
+│       ├── notesSort.ts                    # 笔记排序纯函数（最近划线置顶 + 章节/最新切换）
+│       ├── ProfileView.ts                  # 「我」页面与设置/备份抽屉
+│       ├── ReadingStatsView.ts             # 「我的阅读」5 段统计、柱状图、词云、年度报告
+│       ├── AchievementsView.ts             # 成就馆与称号装配弹窗
+│       ├── WifiTransferModal.ts            # 手机端电脑直连二维码与服务控制台
+│       ├── GlobalSearchModal.ts            # 跨书全文检索弹窗
+│       └── styles/theme.css                # 主题变量与移动端安全区样式
+├── native-android-src/                     # Kotlin 原生代码镜像目录
+└── android/
+    └── app/src/main/
+        ├── assets/wifi-portal.html         # 独立批量传书页 (/upload)
+        └── java/com/yuejian/reader/
+            ├── MainActivity.kt             # WebView Activity 与系统选词菜单抑制
+            ├── YueJianNativePlugin.kt      # 文件拾取/删除、待入库清单、快照落盘、服务启停
+            ├── LanHostForegroundService.kt # 前台常驻服务保活通知栏
+            └── WifiTransferServer.kt       # 嵌入式 HTTP 服务 (端口 8899)
 ```
+
+---
+
+## 局域网 HTTP 接口速览
+
+服务默认监听 `0.0.0.0:8899`，主要接口如下：
+
+| 接口 | 方法 | 作用与行为 |
+| --- | --- | --- |
+| `/api/ping` | `GET` / `HEAD` | 返回服务端存活状态、运行模式与版本号 |
+| `/api/sync/state` | `GET` / `HEAD` | 返回去除 base64 封面的完整同步快照 JSON（含 `books` / `deletedBookIds` / `annotations` / `readingLogs` 等） |
+| `/api/sync/covers` | `GET` / `HEAD` | 返回书籍封面映射，支持 `If-None-Match` (`304`) 及 `?ids=id1,id2` 按需过滤 |
+| `/api/book-file` | `GET` / `HEAD` | 通过 `?path=` 或 `?name=` 读取手机 `books/` 内文件；限制规范路径在 `booksDir` 内；支持 `Range` (`206` / `416`) |
+| `/api/books` | `GET` / `HEAD` | 列出手机 `books/` 目录下的物理文件列表（文件名、字节数、修改时间） |
+| `/api/sync/push` | `POST` | 电脑端回推完整快照 JSON；校验结构、大小、同源头、`Host` 与书目骤降拦截 |
+| `/api/upload?name=` | `POST` | 流式写入新书至手机 `books/` 并触发入库队列 |
+| `/upload` | `GET` / `HEAD` | 返回独立批量拖拽传书网页 (`wifi-portal.html`) |
+
+> **安全提示**：局域网直连模式定位为**可信家庭 Wi-Fi 个人自用免密直连**，未启用配对码或 Token 鉴权（仅启用了 `Host` 白名单防 DNS Rebinding 与同源校验防 CSRF）。**请勿在公共 Wi-Fi、校园网等不可信局域网或公网端口映射环境中开启该服务。**
 
 ---
 
 ## 本地开发与编译 APK
 
-### 1. 前端调试与构建
+需准备 **Node.js 20+**、**JDK 21** 与 **Android SDK（Platform 35 / Build-Tools 35.0.0）**。
+
 ```bash
+# 1. 安装依赖与前端构建
 npm install
-npm run dev      # 本地浏览器开发预览
-npm run build    # TypeScript 检查 + Vite 构建至 dist/
-```
+npm run dev       # 本地 Vite 开发预览
+npm run build     # 执行 tsc --noEmit && vite build，输出至 dist/
 
-### 2. 同步 Android 工程并打包 APK
-需安装 JDK 21 与 Android SDK（Platform 35 / Build-Tools 35.0.0）：
+# 2. 同步静态资源至 Android 工程
+npx cap sync android
 
-```bash
-# 如首次配置签名密钥（仓库中出于安全未包含 .jks 文件）：
+# 3. 首次配置签名密钥（仓库不包含 .jks 私钥文件，请自行生成并妥善保管）
 keytool -genkeypair -v -keystore android/app/yuejian-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias yuejian -storepass yuejian123 -keypass yuejian123 -dname "CN=YueJian, OU=Reader, O=YueJian, L=CN, ST=CN, C=CN"
 
-npm run build
-npx cap sync android
+# 4. 编译 Release APK
 cd android
 ./gradlew assembleRelease
 ```
 
-生成的安装包位于 `android/app/build/outputs/apk/release/app-release.apk`。
+编译产物路径：`android/app/build/outputs/apk/release/app-release.apk`。
+
+---
+
+## 开源致谢
+
+本项目使用了以下优秀开源项目与组件：
+
+- [foliate-js](https://github.com/johnfactotum/foliate-js)（MIT License）— EPUB / MOBI / AZW3 / FB2 / CBZ 解析与分页内核
+- [PDF.js](https://github.com/mozilla/pdf.js)（Apache-2.0 License）— PDF 文档渲染引擎
+- [Capacitor](https://github.com/ionic-team/capacitor)（MIT License）— Web 与 Android 原生桥接框架
+- [JSZip](https://github.com/Stuk/jszip)（MIT / GPLv3）— ZIP / 压缩包处理
+- [node-qrcode](https://github.com/soldair/node-qrcode)（MIT License）— 局域网连接二维码生成
+
+---
+
+## 开源协议
+
+本项目基于 **[GNU General Public License v3.0 (GPL-3.0)](./LICENSE)** 开源。
+
+根据 GPL-3.0 协议要求，任何基于本项目源代码进行的修改、二次开发或衍生作品在对外分发时，**均须以兼容的 GPL-3.0 协议开放完整源代码**。
