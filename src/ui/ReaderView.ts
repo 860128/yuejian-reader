@@ -1773,8 +1773,49 @@ export class ReaderView {
     this.selectionPillEl = null;
   }
 
+  private getPreferredHighlightColor(): Exclude<HighlightColor, 'none'> {
+    const c = this.settings.defaultHighlightColor;
+    if (c === 'yellow' || c === 'green' || c === 'blue' || c === 'pink' || c === 'purple') {
+      return c;
+    }
+    return 'yellow';
+  }
+
+  private getPreferredHighlightStyle(): 'highlight' | 'underline' | 'squiggly' {
+    const s = this.settings.defaultHighlightStyle;
+    if (s === 'highlight' || s === 'underline' || s === 'squiggly') {
+      return s;
+    }
+    return 'highlight';
+  }
+
+  private rememberHighlightPreference(color?: HighlightColor, style?: HighlightStyle): void {
+    let changed = false;
+    if (
+      color &&
+      color !== 'none' &&
+      this.settings.defaultHighlightColor !== color
+    ) {
+      this.settings.defaultHighlightColor = color;
+      changed = true;
+    }
+    if (
+      (style === 'highlight' || style === 'underline' || style === 'squiggly') &&
+      this.settings.defaultHighlightStyle !== style
+    ) {
+      this.settings.defaultHighlightStyle = style;
+      changed = true;
+    }
+    if (changed) {
+      void saveReaderSettings(this.settings);
+    }
+  }
+
   private showSelectionPill(sel: SelectionInfo): void {
     this.hideSelectionPill();
+
+    const prefColor = this.getPreferredHighlightColor();
+    const prefStyle = this.getPreferredHighlightStyle();
 
     const pill = document.createElement('div');
     pill.className = 'yj-selection-pill';
@@ -1783,11 +1824,12 @@ export class ReaderView {
         ${(['yellow', 'green', 'blue', 'pink', 'purple'] as const)
           .map(
             (c) =>
-              `<button class="yj-color-dot" data-color="${c}" style="background:${HIGHLIGHT_HEX[c]}" title="划线 ${c}"></button>`
+              `<button class="yj-color-dot${c === prefColor ? ' active' : ''}" data-color="${c}" style="background:${HIGHLIGHT_HEX[c]}" title="划线 ${c}"></button>`
           )
           .join('')}
-        <button class="yj-sel-btn" data-style="squiggly">波浪线</button>
-        <button class="yj-sel-btn" data-style="underline">下划线</button>
+        <button class="yj-sel-btn${prefStyle === 'highlight' ? ' active' : ''}" data-style="highlight">高亮</button>
+        <button class="yj-sel-btn${prefStyle === 'squiggly' ? ' active' : ''}" data-style="squiggly">波浪线</button>
+        <button class="yj-sel-btn${prefStyle === 'underline' ? ' active' : ''}" data-style="underline">下划线</button>
       </div>
       <div class="yj-selection-row">
         <button class="yj-sel-btn primary" id="yj-sel-thought">💬 写本章说想法</button>
@@ -1814,19 +1856,24 @@ export class ReaderView {
     pill.querySelectorAll('.yj-color-dot').forEach((btn) => {
       btn.addEventListener('click', () => {
         const color = (btn as HTMLElement).dataset.color as Exclude<HighlightColor, 'none'>;
-        void this.createHighlight(sel, color, 'highlight', false);
+        void this.createHighlight(sel, color, this.getPreferredHighlightStyle(), false);
       });
     });
 
     pill.querySelectorAll('[data-style]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const style = (btn as HTMLElement).dataset.style as HighlightStyle;
-        void this.createHighlight(sel, 'blue', style, false);
+        void this.createHighlight(sel, this.getPreferredHighlightColor(), style, false);
       });
     });
 
     pill.querySelector('#yj-sel-thought')?.addEventListener('click', () => {
-      void this.createHighlight(sel, 'yellow', 'highlight', true);
+      void this.createHighlight(
+        sel,
+        this.getPreferredHighlightColor(),
+        this.getPreferredHighlightStyle(),
+        true
+      );
     });
 
     pill.querySelector('#yj-sel-copy')?.addEventListener('click', async () => {
@@ -1861,6 +1908,7 @@ export class ReaderView {
           updatedAt: now,
         };
 
+    this.rememberHighlightPreference(color, style);
     await saveAnnotation(ann);
     this.annotations = await getAnnotationsByBook(this.book.id);
     this.qidian.setAnnotations(this.annotations);
@@ -2146,12 +2194,27 @@ export class ReaderView {
         <div class="yj-quote-box">“${escapeHtml(currentAnn.selectedText)}”</div>
         ${
           !currentAnn.isPageComment
-            ? `<div style="display:flex; gap:8px; align-items:center; font-size:12px;">
+            ? `<div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:12px;">
                 <span style="color:var(--yj-text-secondary);">划线色:</span>
                 ${(['yellow', 'green', 'blue', 'pink', 'purple'] as const)
                   .map(
                     (c) =>
                       `<button class="yj-color-dot yj-pick-color" data-color="${c}" style="background:${HIGHLIGHT_HEX[c]}; ${currentAnn.color === c ? 'outline:2px solid var(--yj-primary);' : ''}"></button>`
+                  )
+                  .join('')}
+              </div>
+              <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; font-size:12px;">
+                <span style="color:var(--yj-text-secondary);">样式:</span>
+                ${(
+                  [
+                    ['highlight', '高亮'],
+                    ['squiggly', '波浪线'],
+                    ['underline', '下划线'],
+                  ] as const
+                )
+                  .map(
+                    ([s, label]) =>
+                      `<button class="yj-small-btn yj-pick-style${currentAnn.style === s ? ' active' : ''}" data-style="${s}">${label}</button>`
                   )
                   .join('')}
               </div>`
@@ -2179,8 +2242,27 @@ export class ReaderView {
       panel.querySelectorAll('.yj-pick-color').forEach((btn) => {
         btn.addEventListener('click', async () => {
           currentAnn.color = (btn as HTMLElement).dataset.color as Exclude<HighlightColor, 'none'>;
-          if (currentAnn.style === 'thought-only') currentAnn.style = 'highlight';
+          if (currentAnn.style === 'thought-only') {
+            currentAnn.style = this.getPreferredHighlightStyle();
+          }
           currentAnn.updatedAt = Date.now();
+          this.rememberHighlightPreference(currentAnn.color, currentAnn.style);
+          await saveAnnotation(currentAnn);
+          this.annotations = await getAnnotationsByBook(this.book.id);
+          this.qidian.setAnnotations(this.annotations);
+          renderPanel(currentAnn, false);
+        });
+      });
+
+      panel.querySelectorAll('.yj-pick-style').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const pickedStyle = (btn as HTMLElement).dataset.style as 'highlight' | 'squiggly' | 'underline';
+          currentAnn.style = pickedStyle;
+          if (currentAnn.color === 'none') {
+            currentAnn.color = this.getPreferredHighlightColor();
+          }
+          currentAnn.updatedAt = Date.now();
+          this.rememberHighlightPreference(currentAnn.color, currentAnn.style);
           await saveAnnotation(currentAnn);
           this.annotations = await getAnnotationsByBook(this.book.id);
           this.qidian.setAnnotations(this.annotations);

@@ -128,6 +128,8 @@ export interface ReaderSettings {
   pageTurnMode: 'curl' | 'slide' | 'none';
   showQidianBadges: boolean;
   tapParagraphToComment: boolean;
+  defaultHighlightColor?: Exclude<HighlightColor, 'none'>;
+  defaultHighlightStyle?: 'highlight' | 'underline' | 'squiggly';
 }
 
 export interface WifiServerInfo {

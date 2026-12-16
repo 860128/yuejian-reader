@@ -479,6 +479,8 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   pageTurnMode: 'curl',
   showQidianBadges: true,
   tapParagraphToComment: false,
+  defaultHighlightColor: 'yellow',
+  defaultHighlightStyle: 'highlight',
 };
 
 export async function getReaderSettings(): Promise<ReaderSettings> {
