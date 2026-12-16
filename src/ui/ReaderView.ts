@@ -1832,7 +1832,8 @@ export class ReaderView {
         <button class="yj-sel-btn${prefStyle === 'underline' ? ' active' : ''}" data-style="underline">下划线</button>
       </div>
       <div class="yj-selection-row">
-        <button class="yj-sel-btn primary" id="yj-sel-thought">💬 写本章说想法</button>
+        <button class="yj-sel-btn primary" id="yj-sel-highlight">✏️ 划线</button>
+        <button class="yj-sel-btn" id="yj-sel-thought">💬 写想法</button>
         <button class="yj-sel-btn" id="yj-sel-copy">复制</button>
       </div>
     `;
@@ -1865,6 +1866,15 @@ export class ReaderView {
         const style = (btn as HTMLElement).dataset.style as HighlightStyle;
         void this.createHighlight(sel, this.getPreferredHighlightColor(), style, false);
       });
+    });
+
+    pill.querySelector('#yj-sel-highlight')?.addEventListener('click', () => {
+      void this.createHighlight(
+        sel,
+        this.getPreferredHighlightColor(),
+        this.getPreferredHighlightStyle(),
+        false
+      );
     });
 
     pill.querySelector('#yj-sel-thought')?.addEventListener('click', () => {
