@@ -21,6 +21,8 @@ import { estimateWordCount } from '../services/bookClassifier';
 import { isLanClientActive, pullStateFromPhone, pushStateToPhone } from '../services/lanSync';
 import { recordAchievementAction, syncAndCheckAchievements } from '../services/achievements';
 import { isNativeAndroid, loadBookFile, setNativeSelectionMenuSuppressed } from '../services/nativeBridge';
+import { copyTextToClipboard } from '../services/clipboard';
+import { BookNotesFilter, buildBookNoteEntries } from './bookNotesEntries';
 import { FoliateEngine, RelocateInfo, SelectionInfo, TocItem } from '../reader/FoliateEngine';
 import {
   computeTocPageNumber,
@@ -1828,13 +1830,10 @@ export class ReaderView {
     });
 
     pill.querySelector('#yj-sel-copy')?.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(sel.text);
-      } catch {
-        // ignore
-      }
+      const ok = await copyTextToClipboard(sel.text);
       this.engine.clearSelection();
       this.hideSelectionPill();
+      this.showScrolledToast(ok ? '已复制到剪贴板' : '复制失败，请使用 Ctrl+C');
     });
   }
 
@@ -2299,6 +2298,7 @@ export class ReaderView {
 
     const panel = document.createElement('div');
     panel.className = 'yj-sheet-panel';
+    let notesFilter: BookNotesFilter = 'all';
 
     const render = (tab: 'toc' | 'notes') => {
       const toc = this.engine.getToc();
@@ -2388,28 +2388,102 @@ export class ReaderView {
           }
         }
       } else {
-        if (this.annotations.length === 0) {
+        const { entries, allCount, thoughtCount, highlightCount } = buildBookNoteEntries(
+          this.annotations,
+          notesFilter
+        );
+        if (allCount === 0) {
           body.innerHTML = `<div style="text-align:center; padding:24px; color:var(--yj-text-secondary);">本书暂无划线与想法</div>`;
         } else {
-          for (const ann of this.annotations) {
-            const itemEl = document.createElement('div');
-            itemEl.className = 'yj-floor-item';
-            itemEl.style.cursor = 'pointer';
-            itemEl.innerHTML = `
-              <div style="font-size:13px; font-style:italic;">“${escapeHtml(ann.selectedText)}”</div>
-              <div style="font-size:11px; color:var(--yj-text-secondary);">${escapeHtml(ann.chapterTitle || '')} · 💬 ${ann.thoughts.length} 条想法</div>
-            `;
-            itemEl.onclick = async () => {
-              this.closeSheet();
-              this.milestoneTracker?.markNonSequentialJump();
-              if (ann.cfi) {
-                const ok = await this.engine.goTo(ann.cfi);
-                if (!ok) await this.engine.goTo(ann.sectionIndex);
+          const filterBar = document.createElement('div');
+          filterBar.className = 'yj-notes-filter-bar';
+          const filters: Array<{ id: BookNotesFilter; label: string }> = [
+            { id: 'all', label: `全部 (${allCount})` },
+            { id: 'thoughts', label: `想法 (${thoughtCount})` },
+            { id: 'highlights', label: `纯划线 (${highlightCount})` },
+          ];
+          for (const f of filters) {
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = `yj-notes-filter-chip${notesFilter === f.id ? ' active' : ''}`;
+            chip.textContent = f.label;
+            chip.addEventListener('click', () => {
+              notesFilter = f.id;
+              render('notes');
+            });
+            filterBar.appendChild(chip);
+          }
+          body.appendChild(filterBar);
+
+          if (entries.length === 0) {
+            const emptyEl = document.createElement('div');
+            emptyEl.style.cssText = 'text-align:center; padding:24px; color:var(--yj-text-secondary);';
+            emptyEl.textContent = '暂无符合条件的记录';
+            body.appendChild(emptyEl);
+          } else {
+            const bulbSvg = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.74V16a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1.26A7 7 0 0 0 12 2z"/></svg>`;
+            for (const entry of entries) {
+              const ann = entry.annotation;
+              const itemEl = document.createElement('div');
+              itemEl.className = `yj-note-card ${entry.kind === 'thought' ? 'is-thought' : 'is-highlight'}`;
+              const dateText = new Date(
+                entry.kind === 'thought' ? ann.updatedAt || ann.createdAt : ann.createdAt
+              ).toLocaleDateString();
+              const chapterMeta = `${escapeHtml(ann.chapterTitle || '章节')} · ${dateText}`;
+
+              if (entry.kind === 'thought') {
+                const multi = ann.thoughts.length > 1;
+                const thoughtsHtml = ann.thoughts
+                  .map(
+                    (t, idx) =>
+                      `<div class="yj-note-thought-text">${multi ? `<span class="yj-note-thought-idx">#${idx + 1}</span>` : ''}${escapeHtml(t.content)}</div>`
+                  )
+                  .join('');
+                itemEl.innerHTML = `
+                  <div class="yj-note-badge thought">${bulbSvg}</div>
+                  <div class="yj-note-card-main">
+                    <div class="yj-note-thought-list">${thoughtsHtml}</div>
+                    <div class="yj-note-quote-ref">“${escapeHtml(ann.selectedText)}”</div>
+                    <div class="yj-note-card-meta">
+                      <span>${chapterMeta}</span>
+                      <button type="button" class="yj-note-action-btn">追评 / 编辑</button>
+                    </div>
+                  </div>
+                `;
               } else {
-                await this.engine.goTo(ann.sectionIndex);
+                const dotColor =
+                  ann.color && ann.color !== 'none'
+                    ? HIGHLIGHT_HEX[ann.color]
+                    : 'var(--yj-text-secondary)';
+                itemEl.innerHTML = `
+                  <div class="yj-note-badge highlight" style="color:${dotColor}; border-color:${dotColor}33; background:${dotColor}14;">A</div>
+                  <div class="yj-note-card-main">
+                    <div class="yj-note-highlight-text">${escapeHtml(ann.selectedText)}</div>
+                    <div class="yj-note-card-meta">
+                      <span>${chapterMeta}</span>
+                      <button type="button" class="yj-note-action-btn">写想法</button>
+                    </div>
+                  </div>
+                `;
               }
-            };
-            body.appendChild(itemEl);
+
+              itemEl.querySelector('.yj-note-action-btn')?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                this.openCommentDrawer(ann);
+              });
+
+              itemEl.onclick = async () => {
+                this.closeSheet();
+                this.milestoneTracker?.markNonSequentialJump();
+                if (ann.cfi) {
+                  const ok = await this.engine.goTo(ann.cfi);
+                  if (!ok) await this.engine.goTo(ann.sectionIndex);
+                } else {
+                  await this.engine.goTo(ann.sectionIndex);
+                }
+              };
+              body.appendChild(itemEl);
+            }
           }
         }
       }

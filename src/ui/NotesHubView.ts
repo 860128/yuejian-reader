@@ -222,24 +222,37 @@ export class NotesHubView {
       let html = `<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; font-weight: 700; font-size: 15px; border-bottom: 1px solid var(--yj-border); padding-bottom: 8px;"><span>《${escapeHtml(book?.title || '未知书籍')}》</span>${isRemovedBook ? `<span style="font-size:11px; font-weight:500; color:var(--yj-text-secondary); background:var(--yj-hover); padding:2px 8px; border-radius:999px; flex-shrink:0;">已删本地文件</span>` : ''}</div>`;
 
       for (const ann of anns) {
-        html += `
-          <div style="background: var(--yj-hover); padding: 12px; border-radius: 8px; display: flex; flex-direction: column; gap: 8px; border-left: 4px solid var(--yj-primary);">
-            <div style="font-size: 13px; color: var(--yj-text-primary); font-style: italic;">“${escapeHtml(ann.selectedText)}”</div>
-            <div style="font-size: 11px; color: var(--yj-text-secondary);">${escapeHtml(ann.chapterTitle || '章节')} · ${new Date(ann.createdAt).toLocaleDateString()}</div>
-        `;
+        const hasThoughts = Boolean(ann.thoughts && ann.thoughts.length > 0);
+        const dateStr = new Date(
+          hasThoughts ? ann.updatedAt || ann.createdAt : ann.createdAt
+        ).toLocaleDateString();
 
-        if (ann.thoughts && ann.thoughts.length > 0) {
-          html += `<div style="display: flex; flex-direction: column; gap: 4px; margin-top: 4px; border-top: 1px dashed var(--yj-border); padding-top: 6px;">`;
+        html += `<div style="background: var(--yj-hover); padding: 12px 13px; border-radius: 10px; display: flex; flex-direction: column; gap: 8px;">`;
+
+        if (hasThoughts) {
+          const multi = ann.thoughts.length > 1;
+          html += `<div style="display: flex; flex-direction: column; gap: 4px;">`;
           ann.thoughts.forEach((th, idx) => {
-            html += `<div style="font-size: 12px; color: var(--yj-text-primary);"><b>#${idx + 1}</b> ${escapeHtml(th.content)}</div>`;
+            html += `<div style="font-size: 15px; font-weight: 500; line-height: 1.55; color: var(--yj-text-primary); word-break: break-word;">${multi ? `<span style="font-size:12px; font-weight:700; color:var(--yj-primary); margin-right:6px;">#${idx + 1}</span>` : ''}${escapeHtml(th.content)}</div>`;
           });
           html += `</div>`;
+          html += `<div style="border-left: 2px solid var(--yj-border); padding-left: 10px; font-size: 13px; line-height: 1.5; color: var(--yj-text-secondary); word-break: break-word;">“${escapeHtml(ann.selectedText)}”</div>`;
+        } else {
+          html += `
+            <div style="display:flex; align-items:flex-start; gap:8px;">
+              <span style="width:20px; height:20px; border-radius:50%; border:1px solid var(--yj-border); display:inline-flex; align-items:center; justify-content:center; font-size:11px; font-weight:700; color:var(--yj-text-secondary); flex-shrink:0; margin-top:2px; font-family:Georgia,serif;">A</span>
+              <div style="font-size: 14px; line-height: 1.55; color: var(--yj-text-primary); word-break: break-word;">${escapeHtml(ann.selectedText)}</div>
+            </div>
+          `;
         }
 
         html += `
-            <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:4px;">
-              <button class="yj-jump-btn" data-bookid="${escapeHtml(ann.bookId)}" data-cfi="${escapeHtml(ann.cfi || '')}" data-section="${ann.sectionIndex}" style="${isRemovedBook ? 'background:var(--yj-border); color:var(--yj-text-secondary);' : 'background:var(--yj-primary); color:#fff;'} border:none; padding:4px 10px; border-radius:6px; font-size:11px; cursor:pointer;">${isRemovedBook ? '重新导入后可跳转' : '跳转原文'}</button>
-              <button class="yj-del-ann" data-id="${escapeHtml(ann.id)}" style="background:transparent; color:#E74C3C; border:none; padding:4px 8px; border-radius:6px; font-size:11px; cursor:pointer;">删除</button>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:2px;">
+              <span style="font-size: 11px; color: var(--yj-text-secondary);">${escapeHtml(ann.chapterTitle || '章节')} · ${dateStr}</span>
+              <div style="display:flex; gap:8px; flex-shrink:0;">
+                <button class="yj-jump-btn" data-bookid="${escapeHtml(ann.bookId)}" data-cfi="${escapeHtml(ann.cfi || '')}" data-section="${ann.sectionIndex}" style="${isRemovedBook ? 'background:var(--yj-border); color:var(--yj-text-secondary);' : 'background:var(--yj-primary); color:#fff;'} border:none; padding:4px 10px; border-radius:6px; font-size:11px; cursor:pointer;">${isRemovedBook ? '重新导入后可跳转' : '跳转原文'}</button>
+                <button class="yj-del-ann" data-id="${escapeHtml(ann.id)}" style="background:transparent; color:#E74C3C; border:none; padding:4px 8px; border-radius:6px; font-size:11px; cursor:pointer;">删除</button>
+              </div>
             </div>
           </div>
         `;

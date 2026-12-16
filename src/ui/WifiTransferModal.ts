@@ -1,5 +1,6 @@
 import QRCode from 'qrcode';
 import { BookRecord, BookUploadedEvent, WifiServerInfo } from '../types/models';
+import { copyTextToClipboard } from '../services/clipboard';
 import {
   getLanLastSyncedAt,
   isLanClientActive,
@@ -211,11 +212,9 @@ export class WifiTransferModal {
       }
     });
     card.querySelector('#yj-wifi-copy')?.addEventListener('click', async (e) => {
-      try {
-        await navigator.clipboard.writeText(info.url);
+      const ok = await copyTextToClipboard(info.url);
+      if (ok) {
         (e.target as HTMLElement).textContent = '已复制';
-      } catch {
-        // ignore clipboard failure
       }
     });
     card.querySelector('#yj-battery-opt-btn')?.addEventListener('click', async () => {

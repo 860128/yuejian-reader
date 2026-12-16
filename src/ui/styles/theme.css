@@ -839,6 +839,131 @@ body.yj-has-lan-bar .yj-bookshelf-container {
   gap: 4px;
 }
 
+/* WeRead-style in-book notes sheet */
+.yj-notes-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 10px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--yj-border);
+  flex-wrap: wrap;
+}
+.yj-notes-filter-chip {
+  border: 1px solid var(--yj-border);
+  background: var(--yj-hover);
+  color: var(--yj-text-secondary);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.yj-notes-filter-chip.active {
+  background: rgba(var(--yj-primary-rgb), 0.12);
+  color: var(--yj-primary);
+  border-color: rgba(var(--yj-primary-rgb), 0.35);
+}
+.yj-note-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px 12px;
+  border-radius: 12px;
+  background: var(--yj-card-bg);
+  border: 1px solid var(--yj-border);
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+.yj-note-card:active {
+  background: var(--yj-hover);
+}
+.yj-note-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.yj-note-badge.thought {
+  background: var(--yj-hover);
+  color: var(--yj-text-secondary);
+}
+.yj-note-badge.highlight {
+  border: 1px solid var(--yj-border);
+  font-family: Georgia, 'Times New Roman', serif;
+}
+.yj-note-card-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.yj-note-thought-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.yj-note-thought-text {
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.55;
+  color: var(--yj-text-primary);
+  word-break: break-word;
+}
+.yj-note-thought-idx {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--yj-primary);
+  margin-right: 6px;
+}
+.yj-note-quote-ref {
+  border-left: 2px solid var(--yj-border);
+  padding-left: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--yj-text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.yj-note-highlight-text {
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--yj-text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.yj-note-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--yj-text-secondary);
+}
+.yj-note-action-btn {
+  border: none;
+  background: transparent;
+  color: var(--yj-primary);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
 .yj-theme-chip {
   flex: 1;
   padding: 9px 6px;
