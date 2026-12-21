@@ -52,6 +52,19 @@ const HIGHLIGHT_HEX: Record<Exclude<HighlightColor, 'none'>, string> = {
   purple: '#c084fc',
 };
 
+const PRIVATE_THOUGHT_EMPTY_QUOTES: readonly string[] = [
+  '这里没有第二个人。想写点什么也好，只是静静停在这里看一会儿，也挺不错的。',
+  '大概是因为刚才那句话，才让你在这里停了一下吧。写下来也好，不写也无妨——反正它已经落在心里了。',
+  '私人书房的好处，就是连叹气和碎碎念都不用顾忌别人。当然，什么都不说，安安静静翻下一页也很好。',
+  '有些念头就像夏天的碳酸汽水，不趁现在记下来，等会儿气泡就散了。……不过，就这么看着它散掉，好像也蛮惬意的。',
+  '这间书房里只有你和这一页字。如果有什么想对以后的自己说的，就留在这里；不想说的话，保持沉默也很体面。',
+  '顺手划下这一句的时候，心里一定掠过了什么吧。懒得组织语言也没关系，这一道线本身就已经算答案了。',
+  '没有别人会来抢沙发，这里永远只留给你一个人。想吐槽就写两句，想发呆就看着它发会儿呆吧。',
+  '与其说是在做笔记，不如说是给未来的自己递一张小纸条。……当然，今天不想写纸条的话，直接合上也完全可以。',
+  '此刻的想法大概只属于今天的你。记一笔挺好，不记、让它只留在这一刻的空气里，也别有一番风味。',
+  '空白的地方并不是非要填满不可。不过，要是刚好冒出了什么只可意会的碎碎念，这里随时接得住。',
+];
+
 const DEVICE_MANGA_SCROLL_ZOOM_KEY = 'yj_device_manga_scroll_zoom';
 const DEVICE_MANGA_PAGED_ZOOM_KEY = 'yj_device_manga_paged_zoom';
 
@@ -2171,6 +2184,10 @@ export class ReaderView {
     const backdrop = document.createElement('div');
     backdrop.className = 'yj-sheet-backdrop';
     this.sheetBackdropEl = backdrop;
+    const emptyQuote =
+      PRIVATE_THOUGHT_EMPTY_QUOTES[
+        Math.floor(Math.random() * PRIVATE_THOUGHT_EMPTY_QUOTES.length)
+      ];
 
     const renderPanel = (currentAnn: AnnotationItem, draftFlag: boolean) => {
       backdrop.innerHTML = '';
@@ -2179,13 +2196,13 @@ export class ReaderView {
 
       const floorsHtml =
         currentAnn.thoughts.length === 0
-          ? `<div style="text-align:center; padding:18px; color:var(--yj-text-secondary); font-size:13px;">还没有人发本章说，抢个沙发写下你的想法吧～</div>`
+          ? `<div style="text-align:center; padding:20px 14px; color:var(--yj-text-secondary); font-size:13px; line-height:1.75;">${escapeHtml(emptyQuote)}</div>`
           : currentAnn.thoughts
               .map(
                 (t, idx) => `
           <div class="yj-floor-item">
             <div style="display:flex; justify-content:space-between; font-size:11px; color:var(--yj-text-secondary);">
-              <span><b>#${idx + 1} 楼</b> · ${new Date(t.createdAt).toLocaleString()}</span>
+              <span><b>#${idx + 1} 条</b> · ${new Date(t.createdAt).toLocaleString()}</span>
               <button class="yj-del-thought" data-tid="${t.id}" style="background:none;border:none;color:#dc2626;cursor:pointer;font-size:11px;">删除</button>
             </div>
             <div style="font-size:14px; line-height:1.55;">${escapeHtml(t.content)}</div>
@@ -2232,7 +2249,7 @@ export class ReaderView {
         }
         <div class="yj-sheet-body">${floorsHtml}</div>
         <div style="display:flex; gap:8px; padding-top:6px; border-top:1px solid var(--yj-border);">
-          <input id="yj-thought-input" type="text" placeholder="写下你的本章说想法（支持盖楼追评）..." style="flex:1; padding:10px 12px; border-radius:10px; border:1px solid var(--yj-border); background:var(--yj-bg); color:var(--yj-text-primary); outline:none; font-size:14px;" />
+          <input id="yj-thought-input" type="text" placeholder="写下此刻的碎碎念，留给以后的自己..." style="flex:1; padding:10px 12px; border-radius:10px; border:1px solid var(--yj-border); background:var(--yj-bg); color:var(--yj-text-primary); outline:none; font-size:14px;" />
           <button id="yj-thought-send" class="yj-pill-btn-primary">发送</button>
         </div>
       `;
