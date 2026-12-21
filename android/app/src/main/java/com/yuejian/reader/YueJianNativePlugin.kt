@@ -718,4 +718,41 @@ class YueJianNativePlugin : Plugin() {
             put("suppressed", suppressed)
         })
     }
+
+    @PluginMethod
+    fun setMascotIcon(call: PluginCall) {
+        val mood = call.getString("mood") ?: "happy"
+        val mode = call.getString("mode") ?: "auto"
+        val lastReadDateKey = call.getString("lastReadDateKey")
+        val streakDays = call.getInt("streakDays")
+        try {
+            val changed = MascotIconManager.applyMood(
+                context = context.applicationContext,
+                mood = mood,
+                mode = mode,
+                lastReadDateKey = lastReadDateKey,
+                streakDays = streakDays
+            )
+            val state = MascotIconManager.getState(context.applicationContext)
+            call.resolve(JSObject().apply {
+                put("changed", changed)
+                put("activeMood", state.activeMood)
+                put("mode", state.mode)
+            })
+        } catch (e: Exception) {
+            call.reject("切换桌面图标失败: ${e.message}", e)
+        }
+    }
+
+    @PluginMethod
+    fun getMascotIconState(call: PluginCall) {
+        val state = MascotIconManager.getState(context.applicationContext)
+        call.resolve(JSObject().apply {
+            put("mode", state.mode)
+            put("manualMood", state.manualMood)
+            put("activeMood", state.activeMood)
+            put("lastReadDateKey", state.lastReadDateKey)
+            put("streakDays", state.streakDays)
+        })
+    }
 }

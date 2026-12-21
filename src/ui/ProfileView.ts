@@ -21,6 +21,15 @@ import {
 } from '../services/db';
 import { getProgressBucket } from '../services/bookClassifier';
 import { AchievementSummary, isValidAchievementTitle, loadAchievementSummary } from '../services/achievements';
+import {
+  MASCOT_MOOD_META,
+  MASCOT_MOOD_ORDER,
+  type MascotMood,
+  applyMascotSelection,
+  computeMascotMoodFromLogs,
+  getMascotPreference,
+} from '../services/mascotMood';
+import { isNativeAndroid } from '../services/nativeBridge';
 
 export interface ProfileCallbacks {
   onOpenReadingStats: () => void;
@@ -287,6 +296,103 @@ function ensureProfileStyles(): void {
       border-radius: 16px;
       overflow: hidden;
       box-shadow: var(--yj-shadow);
+    }
+    .yj-mascot-card {
+      background: var(--yj-card-bg);
+      border: 1px solid var(--yj-border);
+      border-radius: 16px;
+      padding: 15px 16px;
+      box-shadow: var(--yj-shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .yj-mascot-header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .yj-mascot-preview {
+      width: 56px;
+      height: 56px;
+      border-radius: 14px;
+      object-fit: cover;
+      flex-shrink: 0;
+      border: 1px solid var(--yj-border);
+      box-shadow: 0 4px 12px rgba(109, 40, 217, 0.16);
+      background: var(--yj-bg);
+    }
+    .yj-mascot-info {
+      min-width: 0;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .yj-mascot-title-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .yj-mascot-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--yj-text-primary);
+    }
+    .yj-mascot-mode-badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(139, 92, 246, 0.14);
+      color: #7C3AED;
+    }
+    body.app-dark .yj-mascot-mode-badge {
+      color: #C4B5FD;
+      background: rgba(139, 92, 246, 0.24);
+    }
+    .yj-mascot-quote {
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--yj-text-secondary);
+    }
+    .yj-mascot-pills {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .yj-mascot-pill {
+      border: 1px solid var(--yj-border);
+      background: var(--yj-bg);
+      color: var(--yj-text-primary);
+      border-radius: 10px;
+      padding: 8px 6px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: transform 0.12s ease, border-color 0.15s ease, background-color 0.15s ease;
+    }
+    .yj-mascot-pill:active {
+      transform: scale(0.96);
+    }
+    .yj-mascot-pill.active {
+      border-color: #7C3AED;
+      background: rgba(124, 58, 237, 0.13);
+      color: #6D28D9;
+    }
+    body.app-dark .yj-mascot-pill.active {
+      border-color: #A78BFA;
+      background: rgba(139, 92, 246, 0.26);
+      color: #DDD6FE;
+    }
+    .yj-mascot-hint {
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: var(--yj-text-tertiary);
     }
     .yj-profile-util-row {
       width: 100%;
@@ -574,6 +680,21 @@ export class ProfileView {
       .map((i) => i.icon)
       .join('');
 
+    const mascotPref = getMascotPreference();
+    const mascotEval = computeMascotMoodFromLogs(this.logs);
+    const mascotDisplayMood: MascotMood =
+      mascotPref.mode === 'manual' ? mascotPref.manualMood : mascotEval.mood;
+    const mascotMeta = MASCOT_MOOD_META[mascotDisplayMood];
+    const mascotModeText = mascotPref.mode === 'manual' ? '手动测试' : '自动跟随';
+    const mascotSummaryText = mascotEval.hasLogs
+      ? mascotEval.idleDays === 0
+        ? `当前连读 ${mascotEval.streakDays} 天`
+        : `已 ${mascotEval.idleDays} 天未读`
+      : '尚无阅读记录';
+    const mascotDefaultHint = isNativeAndroid()
+      ? `自动规则：${mascotSummaryText} →「${MASCOT_MOOD_META[mascotEval.mood].label}」；点击按钮可立即测试切换桌面图标。`
+      : `自动规则：${mascotSummaryText} →「${MASCOT_MOOD_META[mascotEval.mood].label}」；当前为电脑端预览，桌面图标切换仅在手机 App 内生效。`;
+
     const shell = document.createElement('div');
     shell.className = 'yj-profile-shell';
     shell.innerHTML = `
@@ -690,6 +811,28 @@ export class ProfileView {
         </button>
       </div>
 
+      <div class="yj-mascot-card" id="yj-prof-mascot-card">
+        <div class="yj-mascot-header">
+          <img class="yj-mascot-preview" id="yj-mascot-preview-img" src="${mascotMeta.previewUrl}" alt="${escapeHtml(mascotMeta.label)}" />
+          <div class="yj-mascot-info">
+            <div class="yj-mascot-title-row">
+              <span class="yj-mascot-title">猫娘桌面图标</span>
+              <span class="yj-mascot-mode-badge" id="yj-mascot-mode-badge">${mascotModeText}</span>
+            </div>
+            <div class="yj-mascot-quote" id="yj-mascot-quote">${escapeHtml(mascotMeta.getQuote(mascotEval))}</div>
+          </div>
+        </div>
+        <div class="yj-mascot-pills">
+          <button type="button" class="yj-mascot-pill${mascotPref.mode === 'auto' ? ' active' : ''}" data-mascot-choice="auto">✨ 自动</button>
+          ${MASCOT_MOOD_ORDER.map((mood) => {
+            const meta = MASCOT_MOOD_META[mood];
+            const active = mascotPref.mode === 'manual' && mascotPref.manualMood === mood;
+            return `<button type="button" class="yj-mascot-pill${active ? ' active' : ''}" data-mascot-choice="${mood}">${meta.emoji} ${escapeHtml(meta.shortLabel)}</button>`;
+          }).join('')}
+        </div>
+        <div class="yj-mascot-hint" id="yj-mascot-hint">${escapeHtml(mascotDefaultHint)}</div>
+      </div>
+
       <div class="yj-profile-util-card">
         <button type="button" class="yj-profile-util-row" id="yj-prof-wifi-row">
           <span>📡 局域网 WiFi 传书</span>
@@ -749,6 +892,54 @@ export class ProfileView {
     shell.querySelector('#yj-prof-backup-row')?.addEventListener('click', () => {
       this.openBackupSheet();
     });
+
+    const mascotCard = shell.querySelector('#yj-prof-mascot-card');
+    if (mascotCard) {
+      const previewImg = mascotCard.querySelector<HTMLImageElement>('#yj-mascot-preview-img');
+      const modeBadge = mascotCard.querySelector<HTMLElement>('#yj-mascot-mode-badge');
+      const quoteEl = mascotCard.querySelector<HTMLElement>('#yj-mascot-quote');
+      const hintEl = mascotCard.querySelector<HTMLElement>('#yj-mascot-hint');
+      const pillButtons = Array.from(
+        mascotCard.querySelectorAll<HTMLButtonElement>('[data-mascot-choice]')
+      );
+
+      for (const btn of pillButtons) {
+        btn.addEventListener('click', () => {
+          const choice = btn.dataset.mascotChoice || 'auto';
+          void (async () => {
+            const isAuto = choice === 'auto';
+            const res = await applyMascotSelection(
+              isAuto
+                ? { mode: 'auto', logs: this.logs }
+                : { mode: 'manual', manualMood: choice as MascotMood, logs: this.logs }
+            );
+            const activeMeta = MASCOT_MOOD_META[res.activeMood];
+            if (previewImg) {
+              previewImg.src = activeMeta.previewUrl;
+              previewImg.alt = activeMeta.label;
+            }
+            if (modeBadge) {
+              modeBadge.textContent = res.mode === 'manual' ? '手动测试' : '自动跟随';
+            }
+            if (quoteEl) {
+              quoteEl.textContent = activeMeta.getQuote(res.evaluation);
+            }
+            for (const b of pillButtons) {
+              b.classList.toggle('active', b.dataset.mascotChoice === choice);
+            }
+            if (hintEl) {
+              if (res.isNative) {
+                hintEl.textContent = isAuto
+                  ? `已恢复自动跟随（当前：${activeMeta.label}），返回桌面即可看到效果（系统刷新约 1–3 秒）`
+                  : `已切换桌面图标为「${activeMeta.label}」，返回桌面即可看到效果（系统刷新约 1–3 秒）`;
+              } else {
+                hintEl.textContent = '当前为电脑端预览，桌面图标切换仅在手机 App 内生效';
+              }
+            }
+          })();
+        });
+      }
+    }
   }
 
   private closeSheet(): void {

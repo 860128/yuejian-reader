@@ -16,6 +16,7 @@ class MainActivity : BridgeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         registerPlugin(YueJianNativePlugin::class.java)
         super.onCreate(savedInstanceState)
+        MascotIconManager.scheduleDailyCheck(this)
     }
 
     override fun onWindowStartingActionMode(callback: ActionMode.Callback?): ActionMode? {

@@ -50,6 +50,7 @@ import { ReadingStatsView } from './ui/ReadingStatsView';
 import { AchievementsView } from './ui/AchievementsView';
 import { ReaderView } from './ui/ReaderView';
 import { recordAchievementAction, syncAndCheckAchievements } from './services/achievements';
+import { syncMascotIconFromLogs } from './services/mascotMood';
 
 type ActiveTab = 'shelf' | 'notes' | 'stats';
 
@@ -117,6 +118,7 @@ class YueJianApp {
       }
     }
     await syncAndCheckAchievements({ silent: true });
+    void syncMascotIconFromLogs();
     await this.syncAppTheme();
 
     if (isNativeAndroid()) {
@@ -227,6 +229,7 @@ class YueJianApp {
           await this.refreshCurrentTabView();
         }
         await this.drainPendingAndOrphanedUploads();
+        void syncMascotIconFromLogs();
       })();
     };
 
@@ -781,6 +784,7 @@ class YueJianApp {
         onExit: async () => {
           this.activeReader = null;
           this.navEl.style.display = 'flex';
+          void syncMascotIconFromLogs();
           await this.syncAppTheme();
           if (this.activeTab === 'shelf') {
             await this.bookshelfView?.refreshData();

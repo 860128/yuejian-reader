@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#FFFFFF</color>
+    <color name="ic_launcher_background">#E3DDEF</color>
+    <color name="ic_launcher_bg_fire">#6538AB</color>
+    <color name="ic_launcher_bg_happy">#E3DDEF</color>
+    <color name="ic_launcher_bg_wait">#EFECFA</color>
+    <color name="ic_launcher_bg_sad">#6C7A8F</color>
+    <color name="ic_launcher_bg_melted">#2D2B3A</color>
 </resources>

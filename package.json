@@ -9,7 +9,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "cap:sync": "npx cap sync android"
+    "cap:sync": "npx cap sync android",
+    "icons:build": "python scripts/build_mascot_icons.py"
   },
   "dependencies": {
     "@capacitor/android": "^7.6.11",

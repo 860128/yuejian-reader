@@ -22,6 +22,19 @@ export interface YueJianNativeInterface {
   consumePendingLanSync(): Promise<{ hasPending: boolean; stateJson?: string }>;
   isIgnoringBatteryOptimizations(): Promise<{ ignoring: boolean }>;
   openBatteryOptimizationSettings(): Promise<{ opened: boolean }>;
+  setMascotIcon(options: {
+    mood: string;
+    mode: 'auto' | 'manual';
+    lastReadDateKey?: string;
+    streakDays?: number;
+  }): Promise<{ changed: boolean; activeMood: string; mode: 'auto' | 'manual' }>;
+  getMascotIconState(): Promise<{
+    mode: 'auto' | 'manual';
+    manualMood: string;
+    activeMood: string;
+    lastReadDateKey: string;
+    streakDays: number;
+  }>;
   addListener(
     eventName: 'bookUploaded',
     listenerFunc: (event: BookUploadedEvent) => void
@@ -355,5 +368,32 @@ export async function openBatteryOptimizationSettings(): Promise<boolean> {
     return Boolean(res?.opened);
   } catch {
     return false;
+  }
+}
+
+export async function setNativeMascotIcon(options: {
+  mood: string;
+  mode: 'auto' | 'manual';
+  lastReadDateKey?: string;
+  streakDays?: number;
+}): Promise<{ changed: boolean; activeMood: string; mode: 'auto' | 'manual' }> {
+  if (!isNativeAndroid()) {
+    return { changed: false, activeMood: options.mood, mode: options.mode };
+  }
+  return YueJianNative.setMascotIcon(options);
+}
+
+export async function getNativeMascotIconState(): Promise<{
+  mode: 'auto' | 'manual';
+  manualMood: string;
+  activeMood: string;
+  lastReadDateKey: string;
+  streakDays: number;
+} | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    return await YueJianNative.getMascotIconState();
+  } catch {
+    return null;
   }
 }

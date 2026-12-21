@@ -1,0 +1,12 @@
+{
+  "defaultSafeScale": 0.72,
+  "defaultFeatherRatio": 0.075,
+  "previewSize": 256,
+  "slots": [
+    { "mood": "fire",   "file": "1_fire.png",   "safeScale": 0.72, "bgColor": null, "isDefault": false },
+    { "mood": "happy",  "file": "2_happy.png",  "safeScale": 0.70, "bgColor": null, "isDefault": true  },
+    { "mood": "wait",   "file": "3_wait.png",   "safeScale": 0.65, "bgColor": null, "isDefault": false },
+    { "mood": "sad",    "file": "4_sad.png",    "safeScale": 0.65, "bgColor": null, "isDefault": false },
+    { "mood": "melted", "file": "5_melted.png", "safeScale": 0.67, "bgColor": null, "isDefault": false }
+  ]
+}
