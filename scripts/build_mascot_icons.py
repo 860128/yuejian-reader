@@ -124,7 +124,8 @@ def compose_centered_with_blur(
     feather_ratio: float,
     blur_radius: float,
 ) -> Image.Image:
-    canvas = make_blurred_backdrop(src_rgba, canvas_size, edge_rgb, blur_radius=blur_radius)
+    # Fill outer safe-zone margin with sampled solid edge color (no face-bleed halo seam).
+    canvas = Image.new("RGBA", (canvas_size, canvas_size), (*edge_rgb, 255))
     inner_size = max(1, round(canvas_size * scale))
     inner = src_rgba.resize((inner_size, inner_size), Image.Resampling.LANCZOS)
     feather_px = max(2, round(inner_size * feather_ratio))

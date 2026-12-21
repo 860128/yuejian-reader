@@ -2,7 +2,22 @@ import type { ReadingDailyLog } from '../types/models';
 import { getAllReadingLogs } from './db';
 import { getNativeMascotIconState, isNativeAndroid, setNativeMascotIcon } from './nativeBridge';
 
-export type MascotMood = 'fire' | 'happy' | 'wait' | 'sad' | 'melted';
+export type MascotMood =
+  | 'classic'
+  | 'coffee'
+  | 'glasses'
+  | 'cool'
+  | 'detective'
+  | 'nightowl'
+  | 'sleepy'
+  | 'fire'
+  | 'crown'
+  | 'cyber'
+  | 'sideeye'
+  | 'rain'
+  | 'melted'
+  | 'slime';
+
 export type MascotMode = 'auto' | 'manual';
 
 export interface MascotMoodEvaluation {
@@ -22,77 +37,197 @@ export interface MascotMoodMeta {
   label: string;
   shortLabel: string;
   emoji: string;
+  group: 'positive' | 'neglect';
   previewUrl: string;
   ruleText: string;
   getQuote: (evalResult: MascotMoodEvaluation) => string;
 }
 
 const MASCOT_PREF_KEY = 'yj_mascot_icon_pref_v1';
-const VALID_MOODS: ReadonlySet<string> = new Set(['fire', 'happy', 'wait', 'sad', 'melted']);
 
-export const MASCOT_MOOD_ORDER: MascotMood[] = ['fire', 'happy', 'wait', 'sad', 'melted'];
+export const MASCOT_POSITIVE_ORDER: MascotMood[] = [
+  'classic',
+  'coffee',
+  'glasses',
+  'cool',
+  'detective',
+  'nightowl',
+  'sleepy',
+  'fire',
+  'crown',
+  'cyber',
+];
+
+export const MASCOT_NEGLECT_ORDER: MascotMood[] = ['sideeye', 'rain', 'melted', 'slime'];
+
+export const MASCOT_MOOD_ORDER: MascotMood[] = [
+  ...MASCOT_POSITIVE_ORDER,
+  ...MASCOT_NEGLECT_ORDER,
+];
+
+const VALID_MOODS: ReadonlySet<string> = new Set(MASCOT_MOOD_ORDER);
+
+function normalizeMood(val: unknown): MascotMood {
+  if (typeof val !== 'string') return 'classic';
+  const trimmed = val.trim();
+  if (trimmed === 'happy') return 'classic';
+  if (trimmed === 'wait') return 'sideeye';
+  if (trimmed === 'sad') return 'rain';
+  return VALID_MOODS.has(trimmed) ? (trimmed as MascotMood) : 'classic';
+}
 
 export const MASCOT_MOOD_META: Record<MascotMood, MascotMoodMeta> = {
-  fire: {
-    label: '火力全开',
-    shortLabel: '燃',
-    emoji: '🔥',
-    previewUrl: './mascot/fire.webp',
-    ruleText: '连续阅读 ≥ 7 天',
-    getQuote: (ev) =>
-      ev.streakDays >= 7
-        ? `已经连读 ${ev.streakDays} 天啦！本喵眼睛都在冒星星~`
-        : '连读满 7 天就会变身成这个超燃形态！',
-  },
-  happy: {
-    label: '元气开心',
-    shortLabel: '开心',
+  classic: {
+    label: '元气招牌',
+    shortLabel: '招牌',
     emoji: '😊',
-    previewUrl: './mascot/happy.webp',
-    ruleText: '默认 / 当天已读',
+    group: 'positive',
+    previewUrl: './mascot/classic.webp',
+    ruleText: '默认 / 每日轮换',
     getQuote: (ev) =>
       ev.hasLogs && ev.idleDays === 0
-        ? `今天已经翻书啦，当前连读 ${ev.streakDays} 天~`
+        ? `今天已经翻书啦，连读 ${ev.streakDays} 天，元气满满~`
         : '随时等你来翻开下一本书！',
   },
-  wait: {
-    label: '乖巧等你',
-    shortLabel: '等你',
-    emoji: '🥺',
-    previewUrl: './mascot/wait.webp',
-    ruleText: '1～2 天未读',
-    getQuote: (ev) =>
-      ev.idleDays >= 1 && ev.idleDays <= 2
-        ? `已经 ${ev.idleDays} 天没翻书了，本喵托腮等你回来…`
-        : '两天没来翻书的话，她就会这样托腮撇嘴等你哦。',
+  coffee: {
+    label: '晨读咖啡',
+    shortLabel: '咖啡',
+    emoji: '☕',
+    group: 'positive',
+    previewUrl: './mascot/coffee.webp',
+    ruleText: '每日轮换皮肤',
+    getQuote: () => '早安呀，配一杯热咖啡开启今天的阅读吧~',
   },
-  sad: {
-    label: '委屈淋雨',
-    shortLabel: '委屈',
-    emoji: '😢',
-    previewUrl: './mascot/sad.webp',
-    ruleText: '3～6 天未读',
+  glasses: {
+    label: '学霸推镜',
+    shortLabel: '学霸',
+    emoji: '🤓',
+    group: 'positive',
+    previewUrl: './mascot/glasses.webp',
+    ruleText: '每日轮换皮肤',
+    getQuote: () => '镜片反光中！今天也要把书里的干货统统啃下来。',
+  },
+  cool: {
+    label: '墨镜大佬',
+    shortLabel: '墨镜',
+    emoji: '😎',
+    group: 'positive',
+    previewUrl: './mascot/cool.webp',
+    ruleText: '每日轮换皮肤',
+    getQuote: () => '按时读书的人，走在路上都自带墨镜BGM。',
+  },
+  detective: {
+    label: '侦探放大镜',
+    shortLabel: '侦探',
+    emoji: '🔍',
+    group: 'positive',
+    previewUrl: './mascot/detective.webp',
+    ruleText: '每日轮换皮肤',
+    getQuote: () => '放大镜已就位——让我看看你今天藏了哪本好书！',
+  },
+  nightowl: {
+    label: '被窝手电筒',
+    shortLabel: '夜读',
+    emoji: '🔦',
+    group: 'positive',
+    previewUrl: './mascot/nightowl.webp',
+    ruleText: '每日轮换皮肤',
+    getQuote: () => '嘘，躲被窝打手电再看一章（记得早点睡哦）。',
+  },
+  sleepy: {
+    label: '看书犯困',
+    shortLabel: '犯困',
+    emoji: '😴',
+    group: 'positive',
+    previewUrl: './mascot/sleepy.webp',
+    ruleText: '每日轮换皮肤',
+    getQuote: () => '看累了就伸个懒腰，睡一觉明天继续翻~',
+  },
+  fire: {
+    label: '烈焰觉醒',
+    shortLabel: '烈焰',
+    emoji: '🔥',
+    group: 'positive',
+    previewUrl: './mascot/fire.webp',
+    ruleText: '连读 7 天',
     getQuote: (ev) =>
-      ev.idleDays >= 3 && ev.idleDays <= 6
-        ? `都 ${ev.idleDays} 天没看书啦，头顶小乌云开始下雨了…`
-        : '连着 3～6 天没阅读，猫耳朵会垂下来淋小雨。',
+      ev.streakDays >= 7
+        ? `连读 ${ev.streakDays} 天！火焰已经燃起来啦~`
+        : '连读满 7 天就能直接触发烈焰觉醒！',
+  },
+  crown: {
+    label: '金冠加冕',
+    shortLabel: '皇冠',
+    emoji: '👑',
+    group: 'positive',
+    previewUrl: './mascot/crown.webp',
+    ruleText: '连读 14 天倍增',
+    getQuote: (ev) =>
+      ev.streakDays >= 14
+        ? `连读 ${ev.streakDays} 天，书海女王金冠已加冕！`
+        : '连读达到 14 天倍数就会解锁金冠皮肤哦。',
+  },
+  cyber: {
+    label: '赛博霓虹',
+    shortLabel: '赛博',
+    emoji: '✨',
+    group: 'positive',
+    previewUrl: './mascot/cyber.webp',
+    ruleText: '连读 30 天倍增',
+    getQuote: (ev) =>
+      ev.streakDays >= 30
+        ? `连读 ${ev.streakDays} 天！传说级赛博霓虹形态启动~`
+        : '连读达到 30 天倍数时会点亮限定赛博皮肤。',
+  },
+  sideeye: {
+    label: '死亡斜视',
+    shortLabel: '斜视 1天',
+    emoji: '😒',
+    group: 'neglect',
+    previewUrl: './mascot/sideeye.webp',
+    ruleText: '1 天未读 · 18:00 后',
+    getQuote: (ev) =>
+      ev.idleDays === 1
+        ? '哦？已经一天没翻书了，你小子今天不打算读了吗？'
+        : '断更 1 天到了傍晚还没读，就会收到这个幽怨斜视。',
+  },
+  rain: {
+    label: '垂耳淋雨',
+    shortLabel: '淋雨 2-3天',
+    emoji: '🌧️',
+    group: 'neglect',
+    previewUrl: './mascot/rain.webp',
+    ruleText: '2～3 天未读',
+    getQuote: (ev) =>
+      ev.idleDays >= 2 && ev.idleDays <= 3
+        ? `已经 ${ev.idleDays} 天没来啦，猫耳朵都垂下来淋小雨了…`
+        : '2～3 天没阅读，头顶的小乌云就会开始滴雨。',
   },
   melted: {
     label: '彻底融化',
-    shortLabel: '融化',
+    shortLabel: '融化 4-6天',
     emoji: '🫠',
+    group: 'neglect',
     previewUrl: './mascot/melted.webp',
+    ruleText: '4～6 天未读',
+    getQuote: (ev) =>
+      ev.idleDays >= 4 && ev.idleDays <= 6
+        ? `都 ${ev.idleDays} 天没翻书了，本喵已经融化成冰淇淋啦…`
+        : '4～6 天没翻书，猫娘就会彻底融化摊平。',
+  },
+  slime: {
+    label: '紫猫史莱姆',
+    shortLabel: '史莱姆 7天+',
+    emoji: '🫧',
+    group: 'neglect',
+    previewUrl: './mascot/slime.webp',
     ruleText: '≥ 7 天未读',
     getQuote: (ev) =>
       ev.idleDays >= 7
-        ? `已经 ${ev.idleDays} 天没来啦…书本都结蜘蛛网，喵魂要飘走了`
-        : '整整一周没翻书，猫娘会直接融化成一滩年糕！',
+        ? `已经 ${ev.idleDays} 天没看书…彻底退化成软乎乎的紫猫史莱姆啦，快翻一页救救我！`
+        : '整整一周没翻书，猫娘就会噗叽一下变成 Q 弹紫猫史莱姆。',
   },
 };
-
-function isValidMood(val: unknown): val is MascotMood {
-  return typeof val === 'string' && VALID_MOODS.has(val);
-}
 
 function formatLocalDateKey(date: Date): string {
   const y = date.getFullYear();
@@ -125,7 +260,7 @@ export function computeMascotMoodFromLogs(
 
   if (readDays.size === 0) {
     return {
-      mood: 'happy',
+      mood: 'classic',
       streakDays: 0,
       idleDays: 0,
       lastReadDateKey: '',
@@ -135,6 +270,10 @@ export function computeMascotMoodFromLogs(
 
   const todayKey = formatLocalDateKey(now);
   const todayMs = parseDateKeyUtcMs(todayKey)!;
+  const hour = now.getHours();
+  const dayIndex = Math.floor(todayMs / 86_400_000);
+  const len = MASCOT_POSITIVE_ORDER.length;
+  const dailyPositive = MASCOT_POSITIVE_ORDER[((dayIndex % len) + len) % len];
 
   const sortedKeys = Array.from(readDays).sort();
   let lastReadDateKey = '';
@@ -146,9 +285,8 @@ export function computeMascotMoodFromLogs(
   }
 
   if (!lastReadDateKey) {
-    // Only future-dated logs exist; clamp safely to idleDays = 0.
     return {
-      mood: 'happy',
+      mood: 'classic',
       streakDays: 0,
       idleDays: 0,
       lastReadDateKey: sortedKeys[sortedKeys.length - 1],
@@ -171,14 +309,20 @@ export function computeMascotMoodFromLogs(
     }
   }
 
-  let mood: MascotMood = 'happy';
+  let mood: MascotMood = dailyPositive;
   if (idleDays >= 7) {
+    mood = 'slime';
+  } else if (idleDays >= 4) {
     mood = 'melted';
-  } else if (idleDays >= 3) {
-    mood = 'sad';
-  } else if (idleDays >= 1) {
-    mood = 'wait';
-  } else if (streakDays >= 7) {
+  } else if (idleDays >= 2) {
+    mood = 'rain';
+  } else if (idleDays === 1 && hour >= 18) {
+    mood = 'sideeye';
+  } else if (idleDays === 0 && streakDays > 0 && streakDays % 30 === 0) {
+    mood = 'cyber';
+  } else if (idleDays === 0 && streakDays > 0 && streakDays % 14 === 0) {
+    mood = 'crown';
+  } else if (idleDays === 0 && streakDays === 7) {
     mood = 'fire';
   }
 
@@ -194,14 +338,14 @@ export function computeMascotMoodFromLogs(
 export function getMascotPreference(): MascotPreference {
   try {
     const raw = localStorage.getItem(MASCOT_PREF_KEY);
-    if (!raw) return { mode: 'auto', manualMood: 'happy' };
+    if (!raw) return { mode: 'auto', manualMood: 'classic' };
     const parsed = JSON.parse(raw) as Partial<MascotPreference>;
     return {
       mode: parsed.mode === 'manual' ? 'manual' : 'auto',
-      manualMood: isValidMood(parsed.manualMood) ? parsed.manualMood : 'happy',
+      manualMood: normalizeMood(parsed.manualMood),
     };
   } catch {
-    return { mode: 'auto', manualMood: 'happy' };
+    return { mode: 'auto', manualMood: 'classic' };
   }
 }
 
@@ -226,9 +370,8 @@ export async function applyMascotSelection(options: {
 }> {
   const prev = getMascotPreference();
   const nextMode: MascotMode = options.mode === 'manual' ? 'manual' : 'auto';
-  const nextManual: MascotMood = isValidMood(options.manualMood)
-    ? options.manualMood
-    : prev.manualMood;
+  const nextManual: MascotMood =
+    options.manualMood !== undefined ? normalizeMood(options.manualMood) : prev.manualMood;
 
   saveMascotPreference({ mode: nextMode, manualMood: nextManual });
 
@@ -276,7 +419,7 @@ export async function syncMascotIconFromLogs(logs?: ReadingDailyLog[]): Promise<
       if (nativeState) {
         pref = {
           mode: nativeState.mode === 'manual' ? 'manual' : 'auto',
-          manualMood: isValidMood(nativeState.manualMood) ? nativeState.manualMood : 'happy',
+          manualMood: normalizeMood(nativeState.manualMood),
         };
         saveMascotPreference(pref);
       }

@@ -18,15 +18,38 @@ object MascotIconManager {
     private const val KEY_ACTIVE_MOOD = "active_mood"
     private const val KEY_LAST_READ_DATE = "last_read_date_key"
     private const val KEY_STREAK_DAYS = "streak_days"
-    private const val ALARM_REQUEST_CODE = 40221
-    private const val DEFAULT_MOOD = "happy"
+    private const val ALARM_REQUEST_CODE = 40222
+    private const val DEFAULT_MOOD = "classic"
+    private const val CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L // 6 hours
+
+    val POSITIVE_POOL: List<String> = listOf(
+        "classic",
+        "coffee",
+        "glasses",
+        "cool",
+        "detective",
+        "nightowl",
+        "sleepy",
+        "fire",
+        "crown",
+        "cyber"
+    )
 
     val MOOD_TO_ALIAS: LinkedHashMap<String, String> = linkedMapOf(
-        "fire" to "com.yuejian.reader.LauncherFire",
-        "happy" to "com.yuejian.reader.LauncherHappy",
-        "wait" to "com.yuejian.reader.LauncherWait",
-        "sad" to "com.yuejian.reader.LauncherSad",
-        "melted" to "com.yuejian.reader.LauncherMelted"
+        "classic" to "com.yuejian.reader.MascotClassic",
+        "coffee" to "com.yuejian.reader.MascotCoffee",
+        "glasses" to "com.yuejian.reader.MascotGlasses",
+        "cool" to "com.yuejian.reader.MascotCool",
+        "detective" to "com.yuejian.reader.MascotDetective",
+        "nightowl" to "com.yuejian.reader.MascotNightowl",
+        "sleepy" to "com.yuejian.reader.MascotSleepy",
+        "fire" to "com.yuejian.reader.MascotFire",
+        "crown" to "com.yuejian.reader.MascotCrown",
+        "cyber" to "com.yuejian.reader.MascotCyber",
+        "sideeye" to "com.yuejian.reader.MascotSideeye",
+        "rain" to "com.yuejian.reader.MascotRain",
+        "melted" to "com.yuejian.reader.MascotMelted",
+        "slime" to "com.yuejian.reader.MascotSlime"
     )
 
     data class MascotState(
@@ -36,6 +59,16 @@ object MascotIconManager {
         val lastReadDateKey: String,
         val streakDays: Int
     )
+
+    fun normalizeMood(raw: String?): String {
+        val migrated = when (raw?.trim()) {
+            "happy" -> "classic"
+            "wait" -> "sideeye"
+            "sad" -> "rain"
+            else -> raw?.trim() ?: DEFAULT_MOOD
+        }
+        return if (MOOD_TO_ALIAS.containsKey(migrated)) migrated else DEFAULT_MOOD
+    }
 
     private fun isAliasEnabled(context: Context, mood: String, aliasClass: String): Boolean {
         val state = context.packageManager.getComponentEnabledSetting(
@@ -63,11 +96,10 @@ object MascotIconManager {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val rawMode = prefs.getString(KEY_MODE, "auto") ?: "auto"
         val mode = if (rawMode == "manual") "manual" else "auto"
-        val rawManual = prefs.getString(KEY_MANUAL_MOOD, DEFAULT_MOOD) ?: DEFAULT_MOOD
-        val manualMood = if (MOOD_TO_ALIAS.containsKey(rawManual)) rawManual else DEFAULT_MOOD
+        val manualMood = normalizeMood(prefs.getString(KEY_MANUAL_MOOD, DEFAULT_MOOD))
         val savedActive = prefs.getString(KEY_ACTIVE_MOOD, null)
-        val activeMood = if (savedActive != null && MOOD_TO_ALIAS.containsKey(savedActive)) {
-            savedActive
+        val activeMood = if (savedActive != null) {
+            normalizeMood(savedActive)
         } else {
             detectCurrentlyEnabledMood(context)
         }
@@ -89,7 +121,7 @@ object MascotIconManager {
         lastReadDateKey: String? = null,
         streakDays: Int? = null
     ): Boolean {
-        val safeMood = if (MOOD_TO_ALIAS.containsKey(mood)) mood else DEFAULT_MOOD
+        val safeMood = normalizeMood(mood)
         val safeMode = if (mode == "manual") "manual" else "auto"
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -182,12 +214,20 @@ object MascotIconManager {
         val lastMillis = parseDateKeyToUtcMidnightMillis(state.lastReadDateKey) ?: return
         val todayMillis = getTodayUtcMidnightMillis()
         val idleDays = ((todayMillis - lastMillis) / 86_400_000L).toInt().coerceAtLeast(0)
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val dayIndex = todayMillis / 86_400_000L
+        val idx = (((dayIndex % POSITIVE_POOL.size) + POSITIVE_POOL.size) % POSITIVE_POOL.size).toInt()
+        val dailyPositive = POSITIVE_POOL[idx]
+
         val computedMood = when {
-            idleDays >= 7 -> "melted"
-            idleDays >= 3 -> "sad"
-            idleDays >= 1 -> "wait"
-            idleDays == 0 && state.streakDays >= 7 -> "fire"
-            else -> DEFAULT_MOOD
+            idleDays >= 7 -> "slime"
+            idleDays >= 4 -> "melted"
+            idleDays >= 2 -> "rain"
+            idleDays == 1 && hour >= 18 -> "sideeye"
+            idleDays == 0 && state.streakDays > 0 && state.streakDays % 30 == 0 -> "cyber"
+            idleDays == 0 && state.streakDays > 0 && state.streakDays % 14 == 0 -> "crown"
+            idleDays == 0 && state.streakDays == 7 -> "fire"
+            else -> dailyPositive
         }
         applyMood(context, computedMood, "auto")
     }
@@ -202,11 +242,11 @@ object MascotIconManager {
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val triggerAtMillis = System.currentTimeMillis() + AlarmManager.INTERVAL_HALF_DAY
+            val triggerAtMillis = System.currentTimeMillis() + CHECK_INTERVAL_MS
             alarmManager.setInexactRepeating(
                 AlarmManager.RTC,
                 triggerAtMillis,
-                AlarmManager.INTERVAL_HALF_DAY,
+                CHECK_INTERVAL_MS,
                 pending
             )
         } catch (e: Exception) {

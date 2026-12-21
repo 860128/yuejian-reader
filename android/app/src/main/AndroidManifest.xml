@@ -19,11 +19,11 @@
             android:exported="true" />
 
         <activity-alias
-            android:name=".LauncherHappy"
+            android:name=".MascotClassic"
             android:enabled="true"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_happy"
-            android:roundIcon="@mipmap/ic_launcher_happy_round"
+            android:icon="@mipmap/ic_launcher_classic"
+            android:roundIcon="@mipmap/ic_launcher_classic_round"
             android:label="@string/app_name"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -33,7 +33,91 @@
         </activity-alias>
 
         <activity-alias
-            android:name=".LauncherFire"
+            android:name=".MascotCoffee"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_coffee"
+            android:roundIcon="@mipmap/ic_launcher_coffee_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MascotGlasses"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_glasses"
+            android:roundIcon="@mipmap/ic_launcher_glasses_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MascotCool"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_cool"
+            android:roundIcon="@mipmap/ic_launcher_cool_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MascotDetective"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_detective"
+            android:roundIcon="@mipmap/ic_launcher_detective_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MascotNightowl"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_nightowl"
+            android:roundIcon="@mipmap/ic_launcher_nightowl_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MascotSleepy"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_sleepy"
+            android:roundIcon="@mipmap/ic_launcher_sleepy_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MascotFire"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_fire"
@@ -47,11 +131,11 @@
         </activity-alias>
 
         <activity-alias
-            android:name=".LauncherWait"
+            android:name=".MascotCrown"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_wait"
-            android:roundIcon="@mipmap/ic_launcher_wait_round"
+            android:icon="@mipmap/ic_launcher_crown"
+            android:roundIcon="@mipmap/ic_launcher_crown_round"
             android:label="@string/app_name"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -61,11 +145,11 @@
         </activity-alias>
 
         <activity-alias
-            android:name=".LauncherSad"
+            android:name=".MascotCyber"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_sad"
-            android:roundIcon="@mipmap/ic_launcher_sad_round"
+            android:icon="@mipmap/ic_launcher_cyber"
+            android:roundIcon="@mipmap/ic_launcher_cyber_round"
             android:label="@string/app_name"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -75,11 +159,53 @@
         </activity-alias>
 
         <activity-alias
-            android:name=".LauncherMelted"
+            android:name=".MascotSideeye"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_sideeye"
+            android:roundIcon="@mipmap/ic_launcher_sideeye_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MascotRain"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_rain"
+            android:roundIcon="@mipmap/ic_launcher_rain_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MascotMelted"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_melted"
             android:roundIcon="@mipmap/ic_launcher_melted_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MascotSlime"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_slime"
+            android:roundIcon="@mipmap/ic_launcher_slime_round"
             android:label="@string/app_name"
             android:targetActivity=".MainActivity">
             <intent-filter>

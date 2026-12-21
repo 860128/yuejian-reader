@@ -721,7 +721,7 @@ class YueJianNativePlugin : Plugin() {
 
     @PluginMethod
     fun setMascotIcon(call: PluginCall) {
-        val mood = call.getString("mood") ?: "happy"
+        val mood = call.getString("mood") ?: "classic"
         val mode = call.getString("mode") ?: "auto"
         val lastReadDateKey = call.getString("lastReadDateKey")
         val streakDays = call.getInt("streakDays")

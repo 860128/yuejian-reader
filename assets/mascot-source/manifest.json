@@ -3,10 +3,19 @@
   "defaultFeatherRatio": 0.075,
   "previewSize": 256,
   "slots": [
-    { "mood": "fire",   "file": "1_fire.png",   "safeScale": 0.72, "bgColor": null, "isDefault": false },
-    { "mood": "happy",  "file": "2_happy.png",  "safeScale": 0.70, "bgColor": null, "isDefault": true  },
-    { "mood": "wait",   "file": "3_wait.png",   "safeScale": 0.65, "bgColor": null, "isDefault": false },
-    { "mood": "sad",    "file": "4_sad.png",    "safeScale": 0.65, "bgColor": null, "isDefault": false },
-    { "mood": "melted", "file": "5_melted.png", "safeScale": 0.67, "bgColor": null, "isDefault": false }
+    { "mood": "classic",   "file": "p01_classic.png",   "safeScale": 0.69, "bgColor": null, "isDefault": true  },
+    { "mood": "coffee",    "file": "p02_coffee.png",    "safeScale": 0.67, "bgColor": null, "isDefault": false },
+    { "mood": "glasses",   "file": "p03_glasses.png",   "safeScale": 0.69, "bgColor": null, "isDefault": false },
+    { "mood": "cool",      "file": "p04_cool.png",      "safeScale": 0.69, "bgColor": null, "isDefault": false },
+    { "mood": "detective", "file": "p05_detective.png", "safeScale": 0.67, "bgColor": null, "isDefault": false },
+    { "mood": "nightowl",  "file": "p06_nightowl.png",  "safeScale": 0.67, "bgColor": null, "isDefault": false },
+    { "mood": "sleepy",    "file": "p07_sleepy.png",    "safeScale": 0.69, "bgColor": null, "isDefault": false },
+    { "mood": "fire",      "file": "p08_fire.png",      "safeScale": 0.67, "bgColor": null, "isDefault": false },
+    { "mood": "crown",     "file": "p09_crown.png",     "safeScale": 0.67, "bgColor": null, "isDefault": false },
+    { "mood": "cyber",     "file": "p10_cyber.png",     "safeScale": 0.68, "bgColor": null, "isDefault": false },
+    { "mood": "sideeye",   "file": "n01_sideeye.png",   "safeScale": 0.69, "bgColor": null, "isDefault": false },
+    { "mood": "rain",      "file": "n02_rain.png",      "safeScale": 0.65, "bgColor": null, "isDefault": false },
+    { "mood": "melted",    "file": "n03_melted.png",    "safeScale": 0.67, "bgColor": null, "isDefault": false },
+    { "mood": "slime",     "file": "n04_slime.png",     "safeScale": 0.65, "bgColor": null, "isDefault": false }
   ]
 }

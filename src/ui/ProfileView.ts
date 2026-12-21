@@ -23,7 +23,8 @@ import { getProgressBucket } from '../services/bookClassifier';
 import { AchievementSummary, isValidAchievementTitle, loadAchievementSummary } from '../services/achievements';
 import {
   MASCOT_MOOD_META,
-  MASCOT_MOOD_ORDER,
+  MASCOT_NEGLECT_ORDER,
+  MASCOT_POSITIVE_ORDER,
   type MascotMood,
   applyMascotSelection,
   computeMascotMoodFromLogs,
@@ -313,13 +314,13 @@ function ensureProfileStyles(): void {
       gap: 12px;
     }
     .yj-mascot-preview {
-      width: 56px;
-      height: 56px;
-      border-radius: 14px;
+      width: 60px;
+      height: 60px;
+      border-radius: 15px;
       object-fit: cover;
       flex-shrink: 0;
       border: 1px solid var(--yj-border);
-      box-shadow: 0 4px 12px rgba(109, 40, 217, 0.16);
+      box-shadow: 0 5px 14px rgba(109, 40, 217, 0.18);
       background: var(--yj-bg);
     }
     .yj-mascot-info {
@@ -357,37 +358,102 @@ function ensureProfileStyles(): void {
       line-height: 1.45;
       color: var(--yj-text-secondary);
     }
-    .yj-mascot-pills {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 8px;
-    }
-    .yj-mascot-pill {
+    .yj-mascot-auto-btn {
+      flex-shrink: 0;
       border: 1px solid var(--yj-border);
       background: var(--yj-bg);
       color: var(--yj-text-primary);
-      border-radius: 10px;
-      padding: 8px 6px;
-      font-size: 12.5px;
-      font-weight: 600;
+      border-radius: 999px;
+      padding: 7px 11px;
+      font-size: 12px;
+      font-weight: 700;
       cursor: pointer;
+      white-space: nowrap;
+      transition: transform 0.12s ease, border-color 0.15s ease, background-color 0.15s ease;
+    }
+    .yj-mascot-auto-btn:active {
+      transform: scale(0.95);
+    }
+    .yj-mascot-auto-btn.active {
+      border-color: #7C3AED;
+      background: rgba(124, 58, 237, 0.14);
+      color: #6D28D9;
+    }
+    body.app-dark .yj-mascot-auto-btn.active {
+      border-color: #A78BFA;
+      background: rgba(139, 92, 246, 0.28);
+      color: #EDE9FE;
+    }
+    .yj-mascot-section {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .yj-mascot-section-label {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--yj-text-secondary);
+    }
+    .yj-mascot-grid-5 {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 7px;
+    }
+    .yj-mascot-grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 7px;
+    }
+    .yj-mascot-tile {
+      border: 1.5px solid transparent;
+      background: var(--yj-bg);
+      color: var(--yj-text-primary);
+      border-radius: 12px;
+      padding: 6px 2px 5px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      min-width: 0;
+      transition: transform 0.12s ease, border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .yj-mascot-tile:active {
+      transform: scale(0.94);
+    }
+    .yj-mascot-tile img {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      object-fit: cover;
+      display: block;
+    }
+    .yj-mascot-tile span {
+      font-size: 10.5px;
+      font-weight: 600;
+      line-height: 1.15;
+      color: var(--yj-text-secondary);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      transition: transform 0.12s ease, border-color 0.15s ease, background-color 0.15s ease;
+      max-width: 100%;
     }
-    .yj-mascot-pill:active {
-      transform: scale(0.96);
-    }
-    .yj-mascot-pill.active {
+    .yj-mascot-tile.active {
       border-color: #7C3AED;
-      background: rgba(124, 58, 237, 0.13);
-      color: #6D28D9;
+      background: rgba(124, 58, 237, 0.11);
+      box-shadow: 0 0 0 2px rgba(124, 58, 237, 0.14);
     }
-    body.app-dark .yj-mascot-pill.active {
+    .yj-mascot-tile.active span {
+      color: #6D28D9;
+      font-weight: 700;
+    }
+    body.app-dark .yj-mascot-tile.active {
       border-color: #A78BFA;
-      background: rgba(139, 92, 246, 0.26);
-      color: #DDD6FE;
+      background: rgba(139, 92, 246, 0.24);
+      box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.18);
+    }
+    body.app-dark .yj-mascot-tile.active span {
+      color: #EDE9FE;
     }
     .yj-mascot-hint {
       font-size: 11.5px;
@@ -685,14 +751,14 @@ export class ProfileView {
     const mascotDisplayMood: MascotMood =
       mascotPref.mode === 'manual' ? mascotPref.manualMood : mascotEval.mood;
     const mascotMeta = MASCOT_MOOD_META[mascotDisplayMood];
-    const mascotModeText = mascotPref.mode === 'manual' ? '手动测试' : '自动跟随';
+    const mascotModeText = mascotPref.mode === 'manual' ? '手动固定' : '自动轮换';
     const mascotSummaryText = mascotEval.hasLogs
       ? mascotEval.idleDays === 0
         ? `当前连读 ${mascotEval.streakDays} 天`
         : `已 ${mascotEval.idleDays} 天未读`
       : '尚无阅读记录';
     const mascotDefaultHint = isNativeAndroid()
-      ? `自动规则：${mascotSummaryText} →「${MASCOT_MOOD_META[mascotEval.mood].label}」；点击按钮可立即测试切换桌面图标。`
+      ? `自动规则：${mascotSummaryText} →「${MASCOT_MOOD_META[mascotEval.mood].label}」；点任意缩略图可立即切换桌面图标体验。`
       : `自动规则：${mascotSummaryText} →「${MASCOT_MOOD_META[mascotEval.mood].label}」；当前为电脑端预览，桌面图标切换仅在手机 App 内生效。`;
 
     const shell = document.createElement('div');
@@ -821,14 +887,27 @@ export class ProfileView {
             </div>
             <div class="yj-mascot-quote" id="yj-mascot-quote">${escapeHtml(mascotMeta.getQuote(mascotEval))}</div>
           </div>
+          <button type="button" class="yj-mascot-auto-btn${mascotPref.mode === 'auto' ? ' active' : ''}" data-mascot-choice="auto">✨ 自动</button>
         </div>
-        <div class="yj-mascot-pills">
-          <button type="button" class="yj-mascot-pill${mascotPref.mode === 'auto' ? ' active' : ''}" data-mascot-choice="auto">✨ 自动</button>
-          ${MASCOT_MOOD_ORDER.map((mood) => {
-            const meta = MASCOT_MOOD_META[mood];
-            const active = mascotPref.mode === 'manual' && mascotPref.manualMood === mood;
-            return `<button type="button" class="yj-mascot-pill${active ? ' active' : ''}" data-mascot-choice="${mood}">${meta.emoji} ${escapeHtml(meta.shortLabel)}</button>`;
-          }).join('')}
+        <div class="yj-mascot-section">
+          <div class="yj-mascot-section-label">正向皮肤 · 每日开盲盒 (10)</div>
+          <div class="yj-mascot-grid-5">
+            ${MASCOT_POSITIVE_ORDER.map((mood) => {
+              const meta = MASCOT_MOOD_META[mood];
+              const active = mascotPref.mode === 'manual' && mascotPref.manualMood === mood;
+              return `<button type="button" class="yj-mascot-tile${active ? ' active' : ''}" data-mascot-choice="${mood}" title="${escapeHtml(meta.label)} · ${escapeHtml(meta.ruleText)}"><img src="${meta.previewUrl}" alt="${escapeHtml(meta.label)}" loading="lazy" /><span>${escapeHtml(meta.shortLabel)}</span></button>`;
+            }).join('')}
+          </div>
+        </div>
+        <div class="yj-mascot-section">
+          <div class="yj-mascot-section-label">断更整活 · 搞笑提醒 (4)</div>
+          <div class="yj-mascot-grid-4">
+            ${MASCOT_NEGLECT_ORDER.map((mood) => {
+              const meta = MASCOT_MOOD_META[mood];
+              const active = mascotPref.mode === 'manual' && mascotPref.manualMood === mood;
+              return `<button type="button" class="yj-mascot-tile${active ? ' active' : ''}" data-mascot-choice="${mood}" title="${escapeHtml(meta.label)} · ${escapeHtml(meta.ruleText)}"><img src="${meta.previewUrl}" alt="${escapeHtml(meta.label)}" loading="lazy" /><span>${escapeHtml(meta.shortLabel)}</span></button>`;
+            }).join('')}
+          </div>
         </div>
         <div class="yj-mascot-hint" id="yj-mascot-hint">${escapeHtml(mascotDefaultHint)}</div>
       </div>
@@ -919,7 +998,7 @@ export class ProfileView {
               previewImg.alt = activeMeta.label;
             }
             if (modeBadge) {
-              modeBadge.textContent = res.mode === 'manual' ? '手动测试' : '自动跟随';
+              modeBadge.textContent = res.mode === 'manual' ? '手动固定' : '自动轮换';
             }
             if (quoteEl) {
               quoteEl.textContent = activeMeta.getQuote(res.evaluation);
@@ -930,8 +1009,8 @@ export class ProfileView {
             if (hintEl) {
               if (res.isNative) {
                 hintEl.textContent = isAuto
-                  ? `已恢复自动跟随（当前：${activeMeta.label}），返回桌面即可看到效果（系统刷新约 1–3 秒）`
-                  : `已切换桌面图标为「${activeMeta.label}」，返回桌面即可看到效果（系统刷新约 1–3 秒）`;
+                  ? `已恢复自动轮换（当前：${activeMeta.label}），返回桌面即可看到效果（系统刷新约 1–3 秒）`
+                  : `已切换桌面图标为「${activeMeta.label}」（${activeMeta.ruleText}），返回桌面即可看到效果`;
               } else {
                 hintEl.textContent = '当前为电脑端预览，桌面图标切换仅在手机 App 内生效';
               }

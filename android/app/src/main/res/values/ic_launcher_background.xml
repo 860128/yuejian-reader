@@ -1,9 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#E3DDEF</color>
-    <color name="ic_launcher_bg_fire">#6538AB</color>
-    <color name="ic_launcher_bg_happy">#E3DDEF</color>
-    <color name="ic_launcher_bg_wait">#EFECFA</color>
-    <color name="ic_launcher_bg_sad">#6C7A8F</color>
-    <color name="ic_launcher_bg_melted">#2D2B3A</color>
+    <color name="ic_launcher_background">#9874F4</color>
+    <color name="ic_launcher_bg_classic">#9874F4</color>
+    <color name="ic_launcher_bg_coffee">#29C38F</color>
+    <color name="ic_launcher_bg_glasses">#3375EE</color>
+    <color name="ic_launcher_bg_cool">#F7B415</color>
+    <color name="ic_launcher_bg_detective">#F26714</color>
+    <color name="ic_launcher_bg_nightowl">#1C1D3B</color>
+    <color name="ic_launcher_bg_sleepy">#F8779E</color>
+    <color name="ic_launcher_bg_fire">#9E2087</color>
+    <color name="ic_launcher_bg_crown">#4B2092</color>
+    <color name="ic_launcher_bg_cyber">#110D22</color>
+    <color name="ic_launcher_bg_sideeye">#57687D</color>
+    <color name="ic_launcher_bg_rain">#4B5D70</color>
+    <color name="ic_launcher_bg_melted">#2E2A42</color>
+    <color name="ic_launcher_bg_slime">#3C35A6</color>
 </resources>
