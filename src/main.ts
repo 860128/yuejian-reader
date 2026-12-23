@@ -19,12 +19,15 @@ import {
   detectLanClientMode,
   getLanLastSyncedAt,
   hasPendingLanPush,
+  isLanAuthRequired,
+  isLanAuthenticated,
   isLanClientActive,
   isLanConnected,
   markLanOfflineCached,
   onLanSyncStatusChange,
   pullStateFromPhone,
   pushStateToPhone,
+  submitLanPairingCode,
   syncPhoneSnapshotToNative,
   uploadFileToPhone,
 } from './services/lanSync';
@@ -99,6 +102,28 @@ class YueJianApp {
   }
 
   public async init(): Promise<void> {
+    if (!isNativeAndroid()) {
+      const isLan = await detectLanClientMode();
+      if (isLan) {
+        await this.syncAppTheme();
+        this.mountLanClientBar();
+        this.bindPcLanClientSync();
+        if (isLanAuthRequired() && !isLanAuthenticated()) {
+          await this.waitForLanPairing();
+        }
+        this.mainEl.innerHTML =
+          '<div style="display:flex;align-items:center;justify-content:center;min-height:60vh;color:var(--yj-text-secondary);font-size:14px;">正在同步手机书架…</div>';
+        if (isLanConnected()) {
+          void recordAchievementAction('lanOrWifiUsed');
+          await pullStateFromPhone().catch(() => false);
+        }
+        this.bindBottomNav();
+        this.bindAndroidBackButton();
+        await this.switchTab('shelf');
+        return;
+      }
+    }
+
     await seedSampleBooksIfNeeded();
     const { orphanNativePaths } = await backfillBooksV2Metadata();
     if (isNativeAndroid() && orphanNativePaths.length > 0) {
@@ -135,29 +160,6 @@ class YueJianApp {
         await syncPhoneSnapshotToNative();
       }
       this.bindPhoneLanHostSync();
-    } else {
-      const wasCachedLan = markLanOfflineCached();
-      if (wasCachedLan) {
-        this.mountLanClientBar();
-        this.bindPcLanClientSync();
-        void detectLanClientMode().then((ok) => {
-          if (ok && isLanConnected()) {
-            void pullStateFromPhone().then((pulled) => {
-              if (pulled) void this.refreshCurrentTabView();
-            });
-          }
-        });
-      } else {
-        const isLan = await detectLanClientMode();
-        if (isLan) {
-          this.mountLanClientBar();
-          this.bindPcLanClientSync();
-          void recordAchievementAction('lanOrWifiUsed');
-          void pullStateFromPhone().then((pulled) => {
-            if (pulled) void this.refreshCurrentTabView();
-          });
-        }
-      }
     }
 
     this.bindBottomNav();
@@ -166,6 +168,51 @@ class YueJianApp {
     if (isNativeAndroid()) {
       void this.drainPendingAndOrphanedUploads();
     }
+  }
+
+  private waitForLanPairing(): Promise<void> {
+    return new Promise((resolve) => {
+      const overlay = document.createElement('div');
+      overlay.id = 'yj-lan-pair-gate';
+      overlay.style.cssText =
+        'position:fixed;inset:0;z-index:900;background:var(--yj-bg,#f4f6f9);display:flex;align-items:center;justify-content:center;padding:20px;';
+      overlay.innerHTML = `
+        <div style="width:100%;max-width:380px;background:var(--yj-card-bg,#fff);border:1px solid var(--yj-border,#e5e9f0);border-radius:18px;padding:26px 24px;box-shadow:0 12px 36px rgba(15,23,42,0.12);display:flex;flex-direction:column;gap:14px;">
+          <div style="font-size:20px;font-weight:700;color:var(--yj-text-primary,#1c222b);">🔐 输入 6 位配对码</div>
+          <div style="font-size:13px;line-height:1.6;color:var(--yj-text-secondary,#64748b);">手机端已开启局域网配对保护，请在手机「阅见 → 传书」弹窗中查看并输入 6 位数字：</div>
+          <input id="yj-pair-gate-input" type="text" inputmode="numeric" maxlength="6" placeholder="例如 482916" style="width:100%;box-sizing:border-box;padding:12px;border:1px solid var(--yj-border,#d0d7e2);border-radius:12px;background:var(--yj-bg,#f8fafc);color:var(--yj-text-primary,#1c222b);font-size:22px;font-weight:700;letter-spacing:5px;text-align:center;font-family:monospace;outline:none;" />
+          <div id="yj-pair-gate-err" style="font-size:12px;color:#dc2626;min-height:18px;"></div>
+          <button id="yj-pair-gate-submit" type="button" class="yj-pill-btn-primary" style="width:100%;padding:12px;font-size:15px;">验证并进入书架</button>
+        </div>
+      `;
+      document.body.appendChild(overlay);
+      const input = overlay.querySelector<HTMLInputElement>('#yj-pair-gate-input')!;
+      const errEl = overlay.querySelector<HTMLElement>('#yj-pair-gate-err')!;
+      const btn = overlay.querySelector<HTMLButtonElement>('#yj-pair-gate-submit')!;
+
+      const doSubmit = async () => {
+        btn.disabled = true;
+        errEl.textContent = '';
+        const res = await submitLanPairingCode(input.value);
+        btn.disabled = false;
+        if (res.ok) {
+          overlay.remove();
+          resolve();
+        } else {
+          errEl.textContent = res.error || '配对码错误，请核对后重试';
+          input.select();
+        }
+      };
+
+      btn.addEventListener('click', () => void doSubmit());
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          void doSubmit();
+        }
+      });
+      setTimeout(() => input.focus(), 60);
+    });
   }
 
   private setLanServerRunning(running: boolean): void {

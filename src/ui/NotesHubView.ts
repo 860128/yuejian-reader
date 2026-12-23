@@ -247,12 +247,12 @@ export class NotesHubView {
         }
 
         html += `
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:2px;">
-              <span style="font-size: 11px; color: var(--yj-text-secondary);">${escapeHtml(ann.chapterTitle || '章节')} · ${dateStr}</span>
-              <div style="display:flex; gap:8px; flex-shrink:0;">
-                <button class="yj-jump-btn" data-bookid="${escapeHtml(ann.bookId)}" data-cfi="${escapeHtml(ann.cfi || '')}" data-section="${ann.sectionIndex}" style="${isRemovedBook ? 'background:var(--yj-border); color:var(--yj-text-secondary);' : 'background:var(--yj-primary); color:#fff;'} border:none; padding:4px 10px; border-radius:6px; font-size:11px; cursor:pointer;">${isRemovedBook ? '重新导入后可跳转' : '跳转原文'}</button>
-                <button class="yj-del-ann" data-id="${escapeHtml(ann.id)}" style="background:transparent; color:#E74C3C; border:none; padding:4px 8px; border-radius:6px; font-size:11px; cursor:pointer;">删除</button>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-top:4px;">
+              <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+                <span style="font-size: 11px; color: var(--yj-text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(ann.chapterTitle || '章节')} · ${dateStr}</span>
+                <button class="yj-del-ann" data-id="${escapeHtml(ann.id)}" style="background:transparent; color:var(--yj-text-secondary); border:none; padding:4px 6px; border-radius:6px; font-size:11px; cursor:pointer; flex-shrink:0; opacity:0.8;">删除</button>
               </div>
+              <button class="yj-jump-btn" data-bookid="${escapeHtml(ann.bookId)}" data-cfi="${escapeHtml(ann.cfi || '')}" data-section="${ann.sectionIndex}" style="${isRemovedBook ? 'background:var(--yj-border); color:var(--yj-text-secondary);' : 'background:var(--yj-primary); color:#fff;'} border:none; padding:5px 12px; border-radius:6px; font-size:11px; cursor:pointer; flex-shrink:0;">${isRemovedBook ? '重新导入后可跳转' : '跳转原文'}</button>
             </div>
           </div>
         `;

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 极简翻开书页 + 柔和书签，克制耐看 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30,36c0,-3.3 2.7,-6 6,-6h14c2.2,0 4,1.8 4,4v42c-2.6,-2.2 -5.9,-3.4 -9.5,-3.4H36c-3.3,0 -6,-2.7 -6,-6V36z" />
+    <path
+        android:fillColor="#EBF5FF"
+        android:pathData="M78,36c0,-3.3 -2.7,-6 -6,-6H58c-2.2,0 -4,1.8 -4,4v42c2.6,-2.2 5.9,-3.4 9.5,-3.4H72c3.3,0 6,-2.7 6,-6V36z" />
+    <!-- 书脊中线 -->
+    <path
+        android:fillColor="#C6E0FA"
+        android:pathData="M53.2,33h1.6v42.8h-1.6z" />
+    <!-- 简约文本线条（左页） -->
+    <path
+        android:fillColor="#B8D8F8"
+        android:pathData="M36,41h12v2.4H36zM36,48h12v2.4H36zM36,55h9v2.4H36zM36,62h11v2.4H36z" />
+    <!-- 右页小书签（暖金点缀） -->
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M62,30h7v17l-3.5,-3 -3.5,3z" />
+    <!-- 简约文本线条（右页） -->
+    <path
+        android:fillColor="#C4DDF7"
+        android:pathData="M59,52h13v2.4H59zM59,59h10v2.4H59z" />
+</vector>

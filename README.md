@@ -1,9 +1,9 @@
 ﻿# 阅见 (YueJian) — 私人离线书房
 
-> **当前版本**：`v2.2.17`（Android `versionCode 42`）  
-> **包名**：`com.yuejian.reader`（Android `minSdk 23` / `targetSdk 35`）  
+> **当前版本**：`v2.3.0`（Android `versionCode 50`）  
+> **包名**：`com.yuejian.reader`（Android `minSdk 26` / `targetSdk 35`）  
 > **开源协议**：[GNU General Public License v3.0 (GPL-3.0)](./LICENSE)  
-> **定位**：**100% 离线本地化**的 Android 电子书与漫画阅读器，支持「**手机当主机、电脑浏览器同局域网直连大屏阅读与双向同步**」。
+> **定位**：**100% 离线、零账号**的 Android 电子书与漫画阅读器——微信读书式划线与「本章说」批注、一键导出 Markdown、手机当主机电脑浏览器大屏续读（**支持可开关 6 位配对码保护**）、默认简约图标（可随时开启猫娘动态皮肤彩蛋）。
 
 ---
 
@@ -113,7 +113,7 @@ yuejian-reader/
 | `/api/upload?name=` | `POST` | 流式写入新书至手机 `books/` 并触发入库队列 |
 | `/upload` | `GET` / `HEAD` | 返回独立批量拖拽传书网页 (`wifi-portal.html`) |
 
-> **安全提示**：局域网直连模式定位为**可信家庭 Wi-Fi 个人自用免密直连**，未启用配对码或 Token 鉴权（仅启用了 `Host` 白名单防 DNS Rebinding 与同源校验防 CSRF）。**请勿在公共 Wi-Fi、校园网等不可信局域网或公网端口映射环境中开启该服务。**
+> **安全与配对保护（v2.3.0）**：手机端「传书」弹窗内置**「6 位配对码保护」开关**（默认关闭，自家 Wi-Fi 输网址直接访问；开启后电脑浏览器访问书架、同步数据及 `/upload` 传书页均需输入手机显示的 6 位数字配对码，含防爆破限速）。同时默认启用 `Host` 白名单防 DNS Rebinding 与同源校验防 CSRF。
 
 ---
 

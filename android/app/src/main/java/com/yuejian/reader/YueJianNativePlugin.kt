@@ -468,6 +468,19 @@ class YueJianNativePlugin : Plugin() {
         }
     }
 
+    @PluginMethod
+    fun setLanPairingConfig(call: PluginCall) {
+        synchronized(serverLock) {
+            val enabledArg = if (call.data.has("enabled")) call.getBoolean("enabled") else null
+            val regenerate = call.getBoolean("regenerate") ?: false
+            WifiTransferServer.updatePairingPrefs(context, enabled = enabledArg, regenerate = regenerate)
+            if (regenerate || enabledArg != null) {
+                wifiServer?.clearPairingSessions()
+            }
+            call.resolve(buildStatusObject())
+        }
+    }
+
     private fun buildStatusObject(): JSObject {
         val server = wifiServer
         val running = server?.isRunning == true
@@ -475,6 +488,8 @@ class YueJianNativePlugin : Plugin() {
         val ip = if (running) WifiTransferServer.getLanIpAddress(context) else ""
         val url = if (running && port > 0) "http://$ip:$port" else ""
         val uploadedCount = server?.uploadedCount ?: lastUploadedCount
+        val pairingEnabled = WifiTransferServer.isPairingEnabled(context)
+        val pairingCode = if (pairingEnabled) WifiTransferServer.getOrCreatePairingCode(context) else ""
 
         return JSObject().apply {
             put("running", running)
@@ -482,6 +497,8 @@ class YueJianNativePlugin : Plugin() {
             put("port", port)
             put("url", url)
             put("uploadedCount", uploadedCount)
+            put("pairingEnabled", pairingEnabled)
+            put("pairingCode", pairingCode)
         }
     }
 

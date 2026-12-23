@@ -11,6 +11,7 @@ import {
   isIgnoringBatteryOptimizations,
   isNativeAndroid,
   openBatteryOptimizationSettings,
+  setLanPairingConfig,
   startWifiServer,
   stopWifiServer,
 } from '../services/nativeBridge';
@@ -134,6 +135,10 @@ export class WifiTransferModal {
     const qrTarget = info.url || 'http://192.168.1.100:8899';
     const qrSvg = await QRCode.toString(qrTarget, { type: 'svg', margin: 1, width: 180 });
     const uploadUrl = info.url ? `${info.url.replace(/\/$/, '')}/upload` : '';
+    const formatCode = (code?: string) => {
+      const c = (code || '').trim();
+      return c.length === 6 ? `${c.slice(0, 3)} ${c.slice(3)}` : c;
+    };
 
     card.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -160,6 +165,23 @@ export class WifiTransferModal {
           <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; background:var(--yj-hover); padding:10px 12px; border-radius:10px;">
             <span style="font-family:monospace; font-size:14px; font-weight:700; color:var(--yj-primary); word-break:break-all;">${info.url}</span>
             <button id="yj-wifi-copy" class="yj-small-btn">复制</button>
+          </div>
+          <div id="yj-pair-box" style="background:var(--yj-hover); border:1px solid var(--yj-border); padding:10px 12px; border-radius:10px; display:flex; flex-direction:column; gap:8px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+              <div>
+                <div style="font-size:13px; font-weight:600;">🔐 6 位配对码保护</div>
+                <div id="yj-pair-desc" style="font-size:11px; color:var(--yj-text-secondary); margin-top:2px;">${
+                  info.pairingEnabled ? '已开启 · 电脑输入网址后需核对配对码' : '已关闭 · 输网址直接访问（公共 WiFi 建议开启）'
+                }</div>
+              </div>
+              <button id="yj-pair-toggle" type="button" class="yj-small-btn" style="${
+                info.pairingEnabled ? 'background:var(--yj-primary); color:#fff; border:none;' : ''
+              }">${info.pairingEnabled ? '已开启' : '未开启'}</button>
+            </div>
+            <div id="yj-pair-code-row" style="display:${info.pairingEnabled ? 'flex' : 'none'}; align-items:center; justify-content:space-between; gap:8px; padding:8px 10px; border-radius:8px; background:var(--yj-card-bg); border:1px dashed var(--yj-primary);">
+              <span id="yj-pair-code-text" style="font-family:monospace; font-size:20px; font-weight:800; letter-spacing:3px; color:var(--yj-primary);">${formatCode(info.pairingCode)}</span>
+              <button id="yj-pair-regen" type="button" class="yj-small-btn" style="font-size:12px;">换一个</button>
+            </div>
           </div>
           ${
             isNativeAndroid() && !ignoringBattery
@@ -216,6 +238,38 @@ export class WifiTransferModal {
       if (ok) {
         (e.target as HTMLElement).textContent = '已复制';
       }
+    });
+
+    const syncPairingUi = (next: WifiServerInfo) => {
+      info = next;
+      const enabled = Boolean(next.pairingEnabled);
+      const toggleBtn = card.querySelector<HTMLButtonElement>('#yj-pair-toggle');
+      const descEl = card.querySelector<HTMLElement>('#yj-pair-desc');
+      const codeRow = card.querySelector<HTMLElement>('#yj-pair-code-row');
+      const codeText = card.querySelector<HTMLElement>('#yj-pair-code-text');
+      if (toggleBtn) {
+        toggleBtn.textContent = enabled ? '已开启' : '未开启';
+        toggleBtn.style.background = enabled ? 'var(--yj-primary)' : '';
+        toggleBtn.style.color = enabled ? '#fff' : '';
+        toggleBtn.style.border = enabled ? 'none' : '';
+      }
+      if (descEl) {
+        descEl.textContent = enabled
+          ? '已开启 · 电脑输入网址后需核对配对码'
+          : '已关闭 · 输网址直接访问（公共 WiFi 建议开启）';
+      }
+      if (codeRow) codeRow.style.display = enabled ? 'flex' : 'none';
+      if (codeText) codeText.textContent = formatCode(next.pairingCode);
+    };
+
+    card.querySelector('#yj-pair-toggle')?.addEventListener('click', async () => {
+      const nextEnabled = !info.pairingEnabled;
+      const updated = await setLanPairingConfig({ enabled: nextEnabled });
+      syncPairingUi(updated);
+    });
+    card.querySelector('#yj-pair-regen')?.addEventListener('click', async () => {
+      const updated = await setLanPairingConfig({ enabled: true, regenerate: true });
+      syncPairingUi(updated);
     });
     card.querySelector('#yj-battery-opt-btn')?.addEventListener('click', async () => {
       await openBatteryOptimizationSettings();

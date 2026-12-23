@@ -18,7 +18,7 @@ export type MascotMood =
   | 'melted'
   | 'slime';
 
-export type MascotMode = 'auto' | 'manual';
+export type MascotMode = 'clean' | 'auto' | 'manual';
 
 export interface MascotMoodEvaluation {
   mood: MascotMood;
@@ -56,6 +56,17 @@ export const MASCOT_POSITIVE_ORDER: MascotMood[] = [
   'fire',
   'crown',
   'cyber',
+];
+
+// 日常轮换仅使用 7 款常规正向皮肤；里程碑专属皮肤 fire(7天)/crown(14天)/cyber(30天) 仅在达成连读时触发
+export const MASCOT_DAILY_ROTATION_ORDER: MascotMood[] = [
+  'classic',
+  'coffee',
+  'glasses',
+  'cool',
+  'detective',
+  'nightowl',
+  'sleepy',
 ];
 
 export const MASCOT_NEGLECT_ORDER: MascotMood[] = ['sideeye', 'rain', 'melted', 'slime'];
@@ -272,8 +283,8 @@ export function computeMascotMoodFromLogs(
   const todayMs = parseDateKeyUtcMs(todayKey)!;
   const hour = now.getHours();
   const dayIndex = Math.floor(todayMs / 86_400_000);
-  const len = MASCOT_POSITIVE_ORDER.length;
-  const dailyPositive = MASCOT_POSITIVE_ORDER[((dayIndex % len) + len) % len];
+  const len = MASCOT_DAILY_ROTATION_ORDER.length;
+  const dailyPositive = MASCOT_DAILY_ROTATION_ORDER[((dayIndex % len) + len) % len];
 
   const sortedKeys = Array.from(readDays).sort();
   let lastReadDateKey = '';
@@ -338,14 +349,16 @@ export function computeMascotMoodFromLogs(
 export function getMascotPreference(): MascotPreference {
   try {
     const raw = localStorage.getItem(MASCOT_PREF_KEY);
-    if (!raw) return { mode: 'auto', manualMood: 'classic' };
+    if (!raw) return { mode: 'clean', manualMood: 'classic' };
     const parsed = JSON.parse(raw) as Partial<MascotPreference>;
+    const mode: MascotMode =
+      parsed.mode === 'manual' ? 'manual' : parsed.mode === 'auto' ? 'auto' : 'clean';
     return {
-      mode: parsed.mode === 'manual' ? 'manual' : 'auto',
+      mode,
       manualMood: normalizeMood(parsed.manualMood),
     };
   } catch {
-    return { mode: 'auto', manualMood: 'classic' };
+    return { mode: 'clean', manualMood: 'classic' };
   }
 }
 
@@ -363,20 +376,22 @@ export async function applyMascotSelection(options: {
   logs: ReadingDailyLog[];
 }): Promise<{
   mode: MascotMode;
-  activeMood: MascotMood;
+  activeMood: MascotMood | 'default';
   changed: boolean;
   evaluation: MascotMoodEvaluation;
   isNative: boolean;
 }> {
   const prev = getMascotPreference();
-  const nextMode: MascotMode = options.mode === 'manual' ? 'manual' : 'auto';
+  const nextMode: MascotMode =
+    options.mode === 'manual' ? 'manual' : options.mode === 'auto' ? 'auto' : 'clean';
   const nextManual: MascotMood =
     options.manualMood !== undefined ? normalizeMood(options.manualMood) : prev.manualMood;
 
   saveMascotPreference({ mode: nextMode, manualMood: nextManual });
 
   const evaluation = computeMascotMoodFromLogs(options.logs);
-  const targetMood: MascotMood = nextMode === 'manual' ? nextManual : evaluation.mood;
+  const targetMood: MascotMood | 'default' =
+    nextMode === 'clean' ? 'default' : nextMode === 'manual' ? nextManual : evaluation.mood;
   const native = isNativeAndroid();
 
   let changed = false;
@@ -417,12 +432,22 @@ export async function syncMascotIconFromLogs(logs?: ReadingDailyLog[]): Promise<
     if (!hasLocalPref && isNativeAndroid()) {
       const nativeState = await getNativeMascotIconState();
       if (nativeState) {
+        const mode: MascotMode =
+          nativeState.mode === 'manual'
+            ? 'manual'
+            : nativeState.mode === 'auto'
+            ? 'auto'
+            : 'clean';
         pref = {
-          mode: nativeState.mode === 'manual' ? 'manual' : 'auto',
+          mode,
           manualMood: normalizeMood(nativeState.manualMood),
         };
         saveMascotPreference(pref);
       }
+    }
+
+    if (pref.mode === 'clean') {
+      return;
     }
 
     await applyMascotSelection({

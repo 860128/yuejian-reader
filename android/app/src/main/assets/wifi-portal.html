@@ -683,8 +683,63 @@
         return match ? match[1] : storedName;
       }
 
+      function ensurePairOverlay() {
+        var existing = document.getElementById('yj-portal-pair-overlay');
+        if (existing) return existing;
+        var el = document.createElement('div');
+        el.id = 'yj-portal-pair-overlay';
+        el.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,0.58);backdrop-filter:blur(4px);z-index:999;display:flex;align-items:center;justify-content:center;padding:16px;';
+        el.innerHTML =
+          '<div style="background:#fff;color:#1c222b;border-radius:16px;padding:24px;max-width:360px;width:100%;box-shadow:0 16px 40px rgba(0,0,0,0.22);display:flex;flex-direction:column;gap:12px;">' +
+            '<div style="font-size:18px;font-weight:700;">🔐 输入 6 位配对码</div>' +
+            '<div style="font-size:13px;color:#687382;line-height:1.6;">手机端已开启局域网配对保护，请在手机「阅见 → 传书」弹窗里查看 6 位数字并输入：</div>' +
+            '<input id="yj-portal-pair-input" type="text" inputmode="numeric" maxlength="6" placeholder="例如 482916" style="padding:12px;border:1px solid #d0d7e2;border-radius:10px;font-size:20px;letter-spacing:4px;text-align:center;font-family:monospace;outline:none;" />' +
+            '<div id="yj-portal-pair-err" style="font-size:12px;color:#dc2626;min-height:16px;"></div>' +
+            '<button id="yj-portal-pair-btn" type="button" style="padding:11px;border:none;border-radius:10px;background:#1b88ee;color:#fff;font-size:14px;font-weight:600;cursor:pointer;">验证并进入</button>' +
+          '</div>';
+        document.body.appendChild(el);
+        var input = el.querySelector('#yj-portal-pair-input');
+        var errEl = el.querySelector('#yj-portal-pair-err');
+        var btn = el.querySelector('#yj-portal-pair-btn');
+        function submitPair() {
+          var code = (input.value || '').replace(/\s+/g, '').trim();
+          if (!/^\d{6}$/.test(code)) {
+            errEl.textContent = '请输入 6 位数字配对码';
+            return;
+          }
+          btn.disabled = true;
+          errEl.textContent = '';
+          fetch('/api/auth/pair', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json; charset=utf-8' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ code: code })
+          })
+            .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+            .then(function (res) {
+              btn.disabled = false;
+              if (res.ok && res.d && res.d.ok) {
+                el.remove();
+                fetchPhoneBooks();
+              } else {
+                errEl.textContent = (res.d && res.d.error) || '配对码错误';
+              }
+            })
+            .catch(function () {
+              btn.disabled = false;
+              errEl.textContent = '验证失败，请检查网络连接';
+            });
+        }
+        btn.addEventListener('click', submitPair);
+        input.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter') submitPair();
+        });
+        setTimeout(function () { input.focus(); }, 60);
+        return el;
+      }
+
       function checkConnection() {
-        fetch('/api/ping', { cache: 'no-store' })
+        fetch('/api/ping', { cache: 'no-store', credentials: 'same-origin' })
           .then(function (res) {
             if (!res.ok) throw new Error('HTTP ' + res.status);
             return res.json();
@@ -692,7 +747,15 @@
           .then(function (data) {
             if (data && data.ok) {
               connBadge.className = 'conn-badge connected';
-              connText.textContent = '已连接手机书库';
+              connText.textContent = data.authRequired && !data.authenticated
+                ? '已连上手机 · 待输入配对码'
+                : '已连接手机书库';
+              if (data.authRequired && !data.authenticated) {
+                ensurePairOverlay();
+              } else {
+                var existing = document.getElementById('yj-portal-pair-overlay');
+                if (existing) existing.remove();
+              }
             } else {
               throw new Error('Invalid ping');
             }
@@ -704,8 +767,12 @@
       }
 
       function fetchPhoneBooks() {
-        fetch('/api/books', { cache: 'no-store' })
+        fetch('/api/books', { cache: 'no-store', credentials: 'same-origin' })
           .then(function (res) {
+            if (res.status === 401) {
+              ensurePairOverlay();
+              throw new Error('需要配对验证');
+            }
             if (!res.ok) throw new Error('HTTP ' + res.status);
             return res.json();
           })

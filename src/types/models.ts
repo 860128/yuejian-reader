@@ -138,6 +138,8 @@ export interface WifiServerInfo {
   ip: string;
   port: number;
   uploadedCount: number;
+  pairingEnabled?: boolean;
+  pairingCode?: string;
 }
 
 export interface NativePickedFile {

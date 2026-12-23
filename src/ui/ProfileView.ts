@@ -747,11 +747,16 @@ export class ProfileView {
       .join('');
 
     const mascotPref = getMascotPreference();
+    const mascotEasterEggEnabled = mascotPref.mode !== 'clean';
     const mascotEval = computeMascotMoodFromLogs(this.logs);
     const mascotDisplayMood: MascotMood =
       mascotPref.mode === 'manual' ? mascotPref.manualMood : mascotEval.mood;
     const mascotMeta = MASCOT_MOOD_META[mascotDisplayMood];
-    const mascotModeText = mascotPref.mode === 'manual' ? '手动固定' : '自动轮换';
+    const mascotModeText = !mascotEasterEggEnabled
+      ? '已关闭'
+      : mascotPref.mode === 'manual'
+      ? '手动固定'
+      : '自动轮换';
     const mascotSummaryText = mascotEval.hasLogs
       ? mascotEval.idleDays === 0
         ? `当前连读 ${mascotEval.streakDays} 天`
@@ -879,37 +884,49 @@ export class ProfileView {
 
       <div class="yj-mascot-card" id="yj-prof-mascot-card">
         <div class="yj-mascot-header">
-          <img class="yj-mascot-preview" id="yj-mascot-preview-img" src="${mascotMeta.previewUrl}" alt="${escapeHtml(mascotMeta.label)}" />
+          <div id="yj-mascot-clean-badge" style="display:${mascotEasterEggEnabled ? 'none' : 'flex'}; width:48px; height:48px; border-radius:12px; background:linear-gradient(135deg,#2595f5,#1b88ee); color:#fff; align-items:center; justify-content:center; font-size:22px; flex-shrink:0;">📖</div>
+          <img class="yj-mascot-preview" id="yj-mascot-preview-img" src="${mascotMeta.previewUrl}" alt="${escapeHtml(mascotMeta.label)}" style="display:${mascotEasterEggEnabled ? 'block' : 'none'};" />
           <div class="yj-mascot-info">
             <div class="yj-mascot-title-row">
-              <span class="yj-mascot-title">猫娘桌面图标</span>
+              <span class="yj-mascot-title">${mascotEasterEggEnabled ? '猫娘桌面图标' : '应用图标 · 简约书房'}</span>
               <span class="yj-mascot-mode-badge" id="yj-mascot-mode-badge">${mascotModeText}</span>
             </div>
-            <div class="yj-mascot-quote" id="yj-mascot-quote">${escapeHtml(mascotMeta.getQuote(mascotEval))}</div>
+            <div class="yj-mascot-quote" id="yj-mascot-quote">${
+              mascotEasterEggEnabled
+                ? escapeHtml(mascotMeta.getQuote(mascotEval))
+                : '默认使用简约蓝色书本图标；喜欢彩蛋可随时开启猫娘动态皮肤。'
+            }</div>
           </div>
-          <button type="button" class="yj-mascot-auto-btn${mascotPref.mode === 'auto' ? ' active' : ''}" data-mascot-choice="auto">✨ 自动</button>
+          <button type="button" class="yj-mascot-auto-btn${mascotEasterEggEnabled ? ' active' : ''}" id="yj-mascot-easter-toggle">${
+            mascotEasterEggEnabled ? '关闭彩蛋' : '开启彩蛋'
+          }</button>
         </div>
-        <div class="yj-mascot-section">
-          <div class="yj-mascot-section-label">正向皮肤 · 每日开盲盒 (10)</div>
-          <div class="yj-mascot-grid-5">
-            ${MASCOT_POSITIVE_ORDER.map((mood) => {
-              const meta = MASCOT_MOOD_META[mood];
-              const active = mascotPref.mode === 'manual' && mascotPref.manualMood === mood;
-              return `<button type="button" class="yj-mascot-tile${active ? ' active' : ''}" data-mascot-choice="${mood}" title="${escapeHtml(meta.label)} · ${escapeHtml(meta.ruleText)}"><img src="${meta.previewUrl}" alt="${escapeHtml(meta.label)}" loading="lazy" /><span>${escapeHtml(meta.shortLabel)}</span></button>`;
-            }).join('')}
+        <div id="yj-mascot-panel-body" style="display:${mascotEasterEggEnabled ? 'block' : 'none'}; margin-top:10px;">
+          <div style="display:flex; justify-content:flex-end; margin-bottom:8px;">
+            <button type="button" class="yj-mascot-auto-btn${mascotPref.mode === 'auto' ? ' active' : ''}" data-mascot-choice="auto">✨ 每日自动轮换</button>
           </div>
-        </div>
-        <div class="yj-mascot-section">
-          <div class="yj-mascot-section-label">断更整活 · 搞笑提醒 (4)</div>
-          <div class="yj-mascot-grid-4">
-            ${MASCOT_NEGLECT_ORDER.map((mood) => {
-              const meta = MASCOT_MOOD_META[mood];
-              const active = mascotPref.mode === 'manual' && mascotPref.manualMood === mood;
-              return `<button type="button" class="yj-mascot-tile${active ? ' active' : ''}" data-mascot-choice="${mood}" title="${escapeHtml(meta.label)} · ${escapeHtml(meta.ruleText)}"><img src="${meta.previewUrl}" alt="${escapeHtml(meta.label)}" loading="lazy" /><span>${escapeHtml(meta.shortLabel)}</span></button>`;
-            }).join('')}
+          <div class="yj-mascot-section">
+            <div class="yj-mascot-section-label">正向皮肤 · 7 款日常轮换 + 3 款连读限定</div>
+            <div class="yj-mascot-grid-5">
+              ${MASCOT_POSITIVE_ORDER.map((mood) => {
+                const meta = MASCOT_MOOD_META[mood];
+                const active = mascotPref.mode === 'manual' && mascotPref.manualMood === mood;
+                return `<button type="button" class="yj-mascot-tile${active ? ' active' : ''}" data-mascot-choice="${mood}" title="${escapeHtml(meta.label)} · ${escapeHtml(meta.ruleText)}"><img src="${meta.previewUrl}" alt="${escapeHtml(meta.label)}" loading="lazy" /><span>${escapeHtml(meta.shortLabel)}</span></button>`;
+              }).join('')}
+            </div>
           </div>
+          <div class="yj-mascot-section">
+            <div class="yj-mascot-section-label">断更整活 · 搞笑提醒 (4)</div>
+            <div class="yj-mascot-grid-4">
+              ${MASCOT_NEGLECT_ORDER.map((mood) => {
+                const meta = MASCOT_MOOD_META[mood];
+                const active = mascotPref.mode === 'manual' && mascotPref.manualMood === mood;
+                return `<button type="button" class="yj-mascot-tile${active ? ' active' : ''}" data-mascot-choice="${mood}" title="${escapeHtml(meta.label)} · ${escapeHtml(meta.ruleText)}"><img src="${meta.previewUrl}" alt="${escapeHtml(meta.label)}" loading="lazy" /><span>${escapeHtml(meta.shortLabel)}</span></button>`;
+              }).join('')}
+            </div>
+          </div>
+          <div class="yj-mascot-hint" id="yj-mascot-hint">${escapeHtml(mascotDefaultHint)}</div>
         </div>
-        <div class="yj-mascot-hint" id="yj-mascot-hint">${escapeHtml(mascotDefaultHint)}</div>
       </div>
 
       <div class="yj-profile-util-card">
@@ -975,12 +992,55 @@ export class ProfileView {
     const mascotCard = shell.querySelector('#yj-prof-mascot-card');
     if (mascotCard) {
       const previewImg = mascotCard.querySelector<HTMLImageElement>('#yj-mascot-preview-img');
+      const cleanBadge = mascotCard.querySelector<HTMLElement>('#yj-mascot-clean-badge');
+      const titleEl = mascotCard.querySelector<HTMLElement>('.yj-mascot-title');
+      const panelBody = mascotCard.querySelector<HTMLElement>('#yj-mascot-panel-body');
+      const easterToggle = mascotCard.querySelector<HTMLButtonElement>('#yj-mascot-easter-toggle');
       const modeBadge = mascotCard.querySelector<HTMLElement>('#yj-mascot-mode-badge');
       const quoteEl = mascotCard.querySelector<HTMLElement>('#yj-mascot-quote');
       const hintEl = mascotCard.querySelector<HTMLElement>('#yj-mascot-hint');
       const pillButtons = Array.from(
         mascotCard.querySelectorAll<HTMLButtonElement>('[data-mascot-choice]')
       );
+
+      easterToggle?.addEventListener('click', () => {
+        const currentPref = getMascotPreference();
+        const turnOn = currentPref.mode === 'clean';
+        void (async () => {
+          const res = await applyMascotSelection({
+            mode: turnOn ? 'auto' : 'clean',
+            logs: this.logs,
+          });
+          if (cleanBadge) cleanBadge.style.display = turnOn ? 'none' : 'flex';
+          if (previewImg) {
+            previewImg.style.display = turnOn ? 'block' : 'none';
+            if (turnOn && res.activeMood !== 'default') {
+              const m = MASCOT_MOOD_META[res.activeMood];
+              previewImg.src = m.previewUrl;
+              previewImg.alt = m.label;
+            }
+          }
+          if (panelBody) panelBody.style.display = turnOn ? 'block' : 'none';
+          if (titleEl) titleEl.textContent = turnOn ? '猫娘桌面图标' : '应用图标 · 简约书房';
+          if (easterToggle) {
+            easterToggle.textContent = turnOn ? '关闭彩蛋' : '开启彩蛋';
+            easterToggle.classList.toggle('active', turnOn);
+          }
+          if (modeBadge) modeBadge.textContent = turnOn ? '自动轮换' : '已关闭';
+          if (quoteEl) {
+            quoteEl.textContent =
+              turnOn && res.activeMood !== 'default'
+                ? MASCOT_MOOD_META[res.activeMood].getQuote(res.evaluation)
+                : '默认使用简约蓝色书本图标；喜欢彩蛋可随时开启猫娘动态皮肤。';
+          }
+          for (const b of pillButtons) {
+            b.classList.toggle('active', turnOn && b.dataset.mascotChoice === 'auto');
+          }
+          this.showToast(
+            turnOn ? '已开启猫娘动态图标彩蛋' : '已切回简约默认图标'
+          );
+        })();
+      });
 
       for (const btn of pillButtons) {
         btn.addEventListener('click', () => {
@@ -992,7 +1052,9 @@ export class ProfileView {
                 ? { mode: 'auto', logs: this.logs }
                 : { mode: 'manual', manualMood: choice as MascotMood, logs: this.logs }
             );
-            const activeMeta = MASCOT_MOOD_META[res.activeMood];
+            const activeMoodKey: MascotMood =
+              res.activeMood === 'default' ? 'classic' : res.activeMood;
+            const activeMeta = MASCOT_MOOD_META[activeMoodKey];
             if (previewImg) {
               previewImg.src = activeMeta.previewUrl;
               previewImg.alt = activeMeta.label;

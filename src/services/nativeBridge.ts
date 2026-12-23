@@ -12,6 +12,7 @@ export interface YueJianNativeInterface {
   startWifiServer(): Promise<WifiServerInfo>;
   stopWifiServer(): Promise<WifiServerInfo | void>;
   getWifiServerStatus(): Promise<WifiServerInfo>;
+  setLanPairingConfig(options: { enabled?: boolean; regenerate?: boolean }): Promise<WifiServerInfo>;
   pickLocalBookFiles(): Promise<{ files: NativePickedFile[] }>;
   deleteBookFile(options: { nativePath: string }): Promise<{ deleted: boolean }>;
   listPendingUploads(): Promise<{ uploads: BookUploadedEvent[] }>;
@@ -25,12 +26,12 @@ export interface YueJianNativeInterface {
   openBatteryOptimizationSettings(): Promise<{ opened: boolean }>;
   setMascotIcon(options: {
     mood: string;
-    mode: 'auto' | 'manual';
+    mode: 'clean' | 'auto' | 'manual';
     lastReadDateKey?: string;
     streakDays?: number;
-  }): Promise<{ changed: boolean; activeMood: string; mode: 'auto' | 'manual' }>;
+  }): Promise<{ changed: boolean; activeMood: string; mode: 'clean' | 'auto' | 'manual' }>;
   getMascotIconState(): Promise<{
-    mode: 'auto' | 'manual';
+    mode: 'clean' | 'auto' | 'manual';
     manualMood: string;
     activeMood: string;
     lastReadDateKey: string;
@@ -91,6 +92,21 @@ export async function getWifiServerStatus(): Promise<WifiServerInfo> {
     return { ...DEFAULT_STOPPED_STATUS };
   }
   return YueJianNative.getWifiServerStatus();
+}
+
+export async function setLanPairingConfig(options: {
+  enabled?: boolean;
+  regenerate?: boolean;
+}): Promise<WifiServerInfo> {
+  if (!isNativeAndroid()) {
+    return {
+      ...DEFAULT_STOPPED_STATUS,
+      running: true,
+      pairingEnabled: Boolean(options.enabled),
+      pairingCode: options.enabled ? '482916' : '',
+    };
+  }
+  return YueJianNative.setLanPairingConfig(options);
 }
 
 export async function onBookUploaded(
@@ -470,10 +486,10 @@ export async function openBatteryOptimizationSettings(): Promise<boolean> {
 
 export async function setNativeMascotIcon(options: {
   mood: string;
-  mode: 'auto' | 'manual';
+  mode: 'clean' | 'auto' | 'manual';
   lastReadDateKey?: string;
   streakDays?: number;
-}): Promise<{ changed: boolean; activeMood: string; mode: 'auto' | 'manual' }> {
+}): Promise<{ changed: boolean; activeMood: string; mode: 'clean' | 'auto' | 'manual' }> {
   if (!isNativeAndroid()) {
     return { changed: false, activeMood: options.mood, mode: options.mode };
   }
@@ -481,7 +497,7 @@ export async function setNativeMascotIcon(options: {
 }
 
 export async function getNativeMascotIconState(): Promise<{
-  mode: 'auto' | 'manual';
+  mode: 'clean' | 'auto' | 'manual';
   manualMood: string;
   activeMood: string;
   lastReadDateKey: string;

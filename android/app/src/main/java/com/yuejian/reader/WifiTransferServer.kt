@@ -21,9 +21,12 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.Collections
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
@@ -55,7 +58,42 @@ class WifiTransferServer(
         private const val STREAM_BUFFER_SIZE = 65536
         private const val HEADER_READ_TIMEOUT_MS = 10_000
         private const val BODY_SOCKET_TIMEOUT_MS = 30_000
+        private const val AUTH_PREFS_NAME = "yuejian_lan_auth_prefs"
+        private const val KEY_PAIRING_ENABLED = "pairing_enabled"
+        private const val KEY_PAIRING_CODE = "pairing_code"
+        private const val PAIR_COOKIE_NAME = "yj_pair"
+        private const val SESSION_TTL_MS = 30L * 24L * 60L * 60L * 1000L
+        private const val MAX_PAIR_FAILS = 5
+        private const val PAIR_LOCKOUT_MS = 30_000L
         private val ALLOWED_BOOK_FORMATS = setOf("epub", "pdf", "txt", "mobi", "azw3", "fb2", "cbz")
+        private val secureRandom = SecureRandom()
+
+        fun isPairingEnabled(context: Context): Boolean {
+            val prefs = context.applicationContext.getSharedPreferences(AUTH_PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getBoolean(KEY_PAIRING_ENABLED, false)
+        }
+
+        fun getOrCreatePairingCode(context: Context, regenerate: Boolean = false): String {
+            val prefs = context.applicationContext.getSharedPreferences(AUTH_PREFS_NAME, Context.MODE_PRIVATE)
+            val existing = prefs.getString(KEY_PAIRING_CODE, "")?.trim().orEmpty()
+            if (!regenerate && existing.length == 6 && existing.all { it in '0'..'9' }) {
+                return existing
+            }
+            val code = (100000 + secureRandom.nextInt(900000)).toString()
+            prefs.edit().putString(KEY_PAIRING_CODE, code).apply()
+            return code
+        }
+
+        fun updatePairingPrefs(context: Context, enabled: Boolean?, regenerate: Boolean = false): Pair<Boolean, String> {
+            val prefs = context.applicationContext.getSharedPreferences(AUTH_PREFS_NAME, Context.MODE_PRIVATE)
+            val nextEnabled = enabled ?: prefs.getBoolean(KEY_PAIRING_ENABLED, false)
+            val nextCode = getOrCreatePairingCode(context, regenerate = regenerate)
+            prefs.edit()
+                .putBoolean(KEY_PAIRING_ENABLED, nextEnabled)
+                .putString(KEY_PAIRING_CODE, nextCode)
+                .apply()
+            return nextEnabled to nextCode
+        }
         private val ALLOWED_BOOK_EXTS = listOf(".epub", ".pdf", ".mobi", ".azw3", ".azw", ".fb2", ".fbz", ".fb2.zip", ".cbz", ".txt")
         private val SIMPLE_CORS_CONTENT_TYPES = setOf(
             "text/plain",
@@ -138,6 +176,116 @@ class WifiTransferServer(
     private val running = AtomicBoolean(false)
     private val uploadedCounter = AtomicInteger(0)
     private val syncLock = Any()
+    private val validSessions = ConcurrentHashMap<String, Long>()
+    private val pairFailures = ConcurrentHashMap<String, Pair<Int, Long>>()
+
+    fun clearPairingSessions() {
+        validSessions.clear()
+        pairFailures.clear()
+    }
+
+    private fun extractCookieToken(cookieHeader: String?): String? {
+        if (cookieHeader.isNullOrBlank()) return null
+        for (part in cookieHeader.split(';')) {
+            val idx = part.indexOf('=')
+            if (idx <= 0) continue
+            val k = part.substring(0, idx).trim()
+            if (k == PAIR_COOKIE_NAME) {
+                return part.substring(idx + 1).trim().takeIf { it.isNotEmpty() }
+            }
+        }
+        return null
+    }
+
+    private fun isRequestAuthenticated(headers: Map<String, String>): Boolean {
+        if (!isPairingEnabled(context)) return true
+        val token = headers["x-pairing-token"]?.trim().takeUnless { it.isNullOrEmpty() }
+            ?: extractCookieToken(headers["cookie"])
+            ?: return false
+        val expiresAt = validSessions[token] ?: return false
+        if (System.currentTimeMillis() > expiresAt) {
+            validSessions.remove(token)
+            return false
+        }
+        return true
+    }
+
+    private fun generateSessionToken(): String {
+        val bytes = ByteArray(16)
+        secureRandom.nextBytes(bytes)
+        val sb = StringBuilder(32)
+        for (b in bytes) {
+            sb.append(String.format(Locale.US, "%02x", b))
+        }
+        return sb.toString()
+    }
+
+    private fun handleAuthPair(
+        input: BufferedInputStream,
+        output: OutputStream,
+        headers: Map<String, String>,
+        socket: Socket
+    ) {
+        val remoteIp = socket.inetAddress?.hostAddress ?: "unknown"
+        val now = System.currentTimeMillis()
+        val failInfo = pairFailures[remoteIp]
+        if (failInfo != null && failInfo.first >= MAX_PAIR_FAILS && now < failInfo.second) {
+            drainSmallRequestBody(input, headers, socket)
+            sendJson(output, 429, "Too Many Requests", """{"ok":false,"error":"尝试次数过多，请 30 秒后再试"}""")
+            return
+        }
+
+        val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+        if (contentLength <= 0 || contentLength > 4096) {
+            drainSmallRequestBody(input, headers, socket)
+            sendJson(output, 400, "Bad Request", """{"ok":false,"error":"配对请求无效"}""")
+            return
+        }
+
+        val bodyBytes = ByteArray(contentLength)
+        var read = 0
+        while (read < contentLength) {
+            val n = input.read(bodyBytes, read, contentLength - read)
+            if (n <= 0) break
+            read += n
+        }
+
+        val submitted = try {
+            val obj = JSONObject(String(bodyBytes, 0, read, StandardCharsets.UTF_8))
+            obj.optString("code", "").replace(Regex("\\s+"), "").trim()
+        } catch (_: Exception) {
+            ""
+        }
+
+        if (!isPairingEnabled(context)) {
+            sendJson(output, 200, "OK", """{"ok":true,"authRequired":false,"authenticated":true}""")
+            return
+        }
+
+        val expected = getOrCreatePairingCode(context, regenerate = false)
+        val matched = submitted.length == 6 && MessageDigest.isEqual(
+            submitted.toByteArray(StandardCharsets.UTF_8),
+            expected.toByteArray(StandardCharsets.UTF_8)
+        )
+        if (!matched) {
+            val prevCount = if (failInfo != null && now < failInfo.second) failInfo.first else 0
+            pairFailures[remoteIp] = (prevCount + 1) to (now + PAIR_LOCKOUT_MS)
+            sendJson(output, 401, "Unauthorized", """{"ok":false,"error":"配对码错误，请核对手机上显示的 6 位数字","authRequired":true}""")
+            return
+        }
+
+        pairFailures.remove(remoteIp)
+        val token = generateSessionToken()
+        validSessions[token] = now + SESSION_TTL_MS
+        val cookieHeader = "Set-Cookie: $PAIR_COOKIE_NAME=$token; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000"
+        sendJson(
+            output,
+            200,
+            "OK",
+            """{"ok":true,"authRequired":true,"authenticated":true}""",
+            extraHeaders = listOf(cookieHeader)
+        )
+    }
 
     private var serverSocket: ServerSocket? = null
     private var executor: ExecutorService? = null
@@ -332,6 +480,7 @@ class WifiTransferServer(
             val isHead = method == "HEAD"
             val isRead = method == "GET" || isHead
 
+            val authed = isRequestAuthenticated(headers)
             when {
                 isRead && (path == "/" || path == "/index.html") -> servePublicAsset(output, "index.html", isHead)
                 isRead && path == "/favicon.ico" -> {
@@ -342,18 +491,64 @@ class WifiTransferServer(
                 isRead && (path == "/upload" || path == "/portal" || path == "/upload.html") -> servePortalHtml(output, isHead)
                 isRead && path == "/api/ping" -> {
                     val ver = try {
-                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.2.24"
+                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.3.0"
                     } catch (_: Exception) {
-                        "2.2.24"
+                        "2.3.0"
                     }
-                    sendJson(output, 200, "OK", """{"ok":true,"app":"YueJian","mode":"lan-host","version":"${jsonEscape(ver)}"}""", isHead)
+                    val authReq = isPairingEnabled(context)
+                    sendJson(
+                        output,
+                        200,
+                        "OK",
+                        """{"ok":true,"app":"YueJian","mode":"lan-host","version":"${jsonEscape(ver)}","authRequired":$authReq,"authenticated":$authed}""",
+                        isHead
+                    )
                 }
-                isRead && path == "/api/books" -> serveBooksList(output, isHead)
-                isRead && path == "/api/book-file" -> serveBookFile(output, query, headers, isHead)
-                isRead && path == "/api/sync/state" -> serveSyncState(output, isHead)
-                isRead && path == "/api/sync/covers" -> serveSyncCovers(output, query, headers, isHead)
-                method == "POST" && path == "/api/sync/push" -> handleSyncPush(input, output, headers, socket)
-                method == "POST" && path == "/api/upload" -> handleUpload(input, output, query, headers, socket)
+                method == "POST" && path == "/api/auth/pair" -> handleAuthPair(input, output, headers, socket)
+                isRead && path == "/api/books" -> {
+                    if (!authed) {
+                        sendJson(output, 401, "Unauthorized", """{"ok":false,"error":"请输入手机端 6 位配对码","authRequired":true}""", isHead)
+                    } else {
+                        serveBooksList(output, isHead)
+                    }
+                }
+                isRead && path == "/api/book-file" -> {
+                    if (!authed) {
+                        sendJson(output, 401, "Unauthorized", """{"ok":false,"error":"请输入手机端 6 位配对码","authRequired":true}""", isHead)
+                    } else {
+                        serveBookFile(output, query, headers, isHead)
+                    }
+                }
+                isRead && path == "/api/sync/state" -> {
+                    if (!authed) {
+                        sendJson(output, 401, "Unauthorized", """{"ok":false,"error":"请输入手机端 6 位配对码","authRequired":true}""", isHead)
+                    } else {
+                        serveSyncState(output, isHead)
+                    }
+                }
+                isRead && path == "/api/sync/covers" -> {
+                    if (!authed) {
+                        sendJson(output, 401, "Unauthorized", """{"ok":false,"error":"请输入手机端 6 位配对码","authRequired":true}""", isHead)
+                    } else {
+                        serveSyncCovers(output, query, headers, isHead)
+                    }
+                }
+                method == "POST" && path == "/api/sync/push" -> {
+                    if (!authed) {
+                        drainSmallRequestBody(input, headers, socket)
+                        sendJson(output, 401, "Unauthorized", """{"ok":false,"error":"请输入手机端 6 位配对码","authRequired":true}""")
+                    } else {
+                        handleSyncPush(input, output, headers, socket)
+                    }
+                }
+                method == "POST" && path == "/api/upload" -> {
+                    if (!authed) {
+                        drainSmallRequestBody(input, headers, socket)
+                        sendJson(output, 401, "Unauthorized", """{"ok":false,"error":"请输入手机端 6 位配对码","authRequired":true}""")
+                    } else {
+                        handleUpload(input, output, query, headers, socket)
+                    }
+                }
                 isRead -> servePublicAsset(output, path.removePrefix("/"), isHead)
                 else -> sendJson(output, 404, "Not Found", """{"ok":false,"error":"Route not found"}""")
             }
@@ -1232,7 +1427,8 @@ class WifiTransferServer(
         statusCode: Int,
         statusText: String,
         jsonBody: String,
-        headOnly: Boolean = false
+        headOnly: Boolean = false,
+        extraHeaders: List<String> = emptyList()
     ) {
         sendResponse(
             output,
@@ -1240,7 +1436,8 @@ class WifiTransferServer(
             statusText,
             "application/json; charset=utf-8",
             jsonBody.toByteArray(StandardCharsets.UTF_8),
-            headOnly = headOnly
+            headOnly = headOnly,
+            extraHeaders = extraHeaders
         )
     }
 
@@ -1251,13 +1448,17 @@ class WifiTransferServer(
         contentType: String,
         body: ByteArray,
         cacheControl: String = "no-store",
-        headOnly: Boolean = false
+        headOnly: Boolean = false,
+        extraHeaders: List<String> = emptyList()
     ) {
         val header = buildString {
             append("HTTP/1.1 ").append(statusCode).append(' ').append(statusText).append("\r\n")
             append("Content-Type: ").append(contentType).append("\r\n")
             append("Content-Length: ").append(body.size).append("\r\n")
             append("Cache-Control: ").append(cacheControl).append("\r\n")
+            for (h in extraHeaders) {
+                append(h).append("\r\n")
+            }
             append("Connection: close\r\n\r\n")
         }
         output.write(header.toByteArray(StandardCharsets.US_ASCII))

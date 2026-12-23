@@ -25,6 +25,8 @@ export function shouldUseKeepalive(payload: string, requested?: boolean): boolea
 
 let lanClientActive = false;
 let lanConnected = false;
+let lanAuthRequired = false;
+let lanAuthenticated = true;
 let hasPendingPcPush = false;
 let lanLastSyncedAt = 0;
 let pushChain: Promise<boolean> = Promise.resolve(true);
@@ -62,6 +64,43 @@ export function isLanClientActive(): boolean {
 
 export function isLanConnected(): boolean {
   return lanConnected;
+}
+
+export function isLanAuthRequired(): boolean {
+  return lanAuthRequired;
+}
+
+export function isLanAuthenticated(): boolean {
+  return lanAuthenticated;
+}
+
+export async function submitLanPairingCode(code: string): Promise<{ ok: boolean; error?: string }> {
+  const cleaned = (code || '').replace(/\s+/g, '').trim();
+  if (!/^\d{6}$/.test(cleaned)) {
+    return { ok: false, error: '请输入手机上显示的 6 位数字配对码' };
+  }
+  try {
+    const res = await fetchWithTimeout(
+      '/api/auth/pair',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ code: cleaned }),
+      },
+      5000
+    );
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (res.ok && data?.ok) {
+      lanAuthenticated = true;
+      lanConnected = true;
+      notifyStatusListeners();
+      return { ok: true };
+    }
+    return { ok: false, error: data?.error || '配对码错误，请重试' };
+  } catch {
+    return { ok: false, error: '无法连接手机服务，请确认在同一 WiFi' };
+  }
 }
 
 export function hasPendingLanPush(): boolean {
@@ -104,13 +143,21 @@ export async function detectLanClientMode(): Promise<boolean> {
   }
 
   try {
-    const res = await fetchWithTimeout('/api/ping', { method: 'GET', cache: 'no-store' }, 1800);
+    const res = await fetchWithTimeout('/api/ping', { method: 'GET', cache: 'no-store', credentials: 'same-origin' }, 1800);
     if (res.ok) {
-      const data = (await res.json()) as { ok?: boolean; app?: string; mode?: string };
+      const data = (await res.json()) as {
+        ok?: boolean;
+        app?: string;
+        mode?: string;
+        authRequired?: boolean;
+        authenticated?: boolean;
+      };
       const matched = Boolean(data?.ok === true && data?.app === 'YueJian' && data?.mode === 'lan-host');
       if (matched) {
         lanClientActive = true;
         lanConnected = true;
+        lanAuthRequired = Boolean(data.authRequired);
+        lanAuthenticated = data.authRequired ? Boolean(data.authenticated) : true;
         setLanHostClientFlag(true);
         try {
           localStorage?.setItem(WAS_LAN_CLIENT_KEY, '1');
@@ -137,8 +184,15 @@ export async function detectLanClientMode(): Promise<boolean> {
 
 export async function pullStateFromPhone(): Promise<boolean> {
   if (!lanClientActive) return false;
+  if (lanAuthRequired && !lanAuthenticated) return false;
   try {
-    const res = await fetchWithTimeout('/api/sync/state', { method: 'GET', cache: 'no-store' }, 5000);
+    const res = await fetchWithTimeout('/api/sync/state', { method: 'GET', cache: 'no-store', credentials: 'same-origin' }, 5000);
+    if (res.status === 401) {
+      lanAuthRequired = true;
+      lanAuthenticated = false;
+      notifyStatusListeners();
+      return false;
+    }
     if (!res.ok) {
       lanConnected = false;
       notifyStatusListeners();
@@ -166,6 +220,10 @@ export function pushStateToPhone(opts?: { keepalive?: boolean }): Promise<boolea
   if (!lanClientActive) return Promise.resolve(false);
 
   const runPush = async (): Promise<boolean> => {
+    if (lanAuthRequired && !lanAuthenticated) {
+      hasPendingPcPush = true;
+      return false;
+    }
     try {
       const stateJson = await exportLanSyncStateJson();
       const res = await fetchWithTimeout(
@@ -173,11 +231,19 @@ export function pushStateToPhone(opts?: { keepalive?: boolean }): Promise<boolea
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          credentials: 'same-origin',
           body: stateJson,
           keepalive: shouldUseKeepalive(stateJson, opts?.keepalive),
         },
         6000
       );
+      if (res.status === 401) {
+        hasPendingPcPush = true;
+        lanAuthRequired = true;
+        lanAuthenticated = false;
+        notifyStatusListeners();
+        return false;
+      }
       if (!res.ok) {
         hasPendingPcPush = true;
         lanConnected = false;

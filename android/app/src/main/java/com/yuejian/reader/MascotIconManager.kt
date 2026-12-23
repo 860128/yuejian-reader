@@ -19,9 +19,10 @@ object MascotIconManager {
     private const val KEY_LAST_READ_DATE = "last_read_date_key"
     private const val KEY_STREAK_DAYS = "streak_days"
     private const val ALARM_REQUEST_CODE = 40222
-    private const val DEFAULT_MOOD = "classic"
+    private const val DEFAULT_MOOD = "default"
     private const val CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L // 6 hours
 
+    // 日常随机轮换池（里程碑专属皮肤 fire/crown/cyber 仅在真正连读达成时触发）
     val POSITIVE_POOL: List<String> = listOf(
         "classic",
         "coffee",
@@ -29,13 +30,11 @@ object MascotIconManager {
         "cool",
         "detective",
         "nightowl",
-        "sleepy",
-        "fire",
-        "crown",
-        "cyber"
+        "sleepy"
     )
 
     val MOOD_TO_ALIAS: LinkedHashMap<String, String> = linkedMapOf(
+        "default" to "com.yuejian.reader.MascotDefault",
         "classic" to "com.yuejian.reader.MascotClassic",
         "coffee" to "com.yuejian.reader.MascotCoffee",
         "glasses" to "com.yuejian.reader.MascotGlasses",
@@ -94,8 +93,12 @@ object MascotIconManager {
 
     fun getState(context: Context): MascotState {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val rawMode = prefs.getString(KEY_MODE, "auto") ?: "auto"
-        val mode = if (rawMode == "manual") "manual" else "auto"
+        val rawMode = prefs.getString(KEY_MODE, "clean") ?: "clean"
+        val mode = when (rawMode) {
+            "manual" -> "manual"
+            "auto" -> "auto"
+            else -> "clean"
+        }
         val manualMood = normalizeMood(prefs.getString(KEY_MANUAL_MOOD, DEFAULT_MOOD))
         val savedActive = prefs.getString(KEY_ACTIVE_MOOD, null)
         val activeMood = if (savedActive != null) {
@@ -121,8 +124,12 @@ object MascotIconManager {
         lastReadDateKey: String? = null,
         streakDays: Int? = null
     ): Boolean {
-        val safeMood = normalizeMood(mood)
-        val safeMode = if (mode == "manual") "manual" else "auto"
+        val safeMode = when (mode) {
+            "manual" -> "manual"
+            "auto" -> "auto"
+            else -> "clean"
+        }
+        val safeMood = if (safeMode == "clean") DEFAULT_MOOD else normalizeMood(mood)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
         val editor = prefs.edit()

@@ -568,6 +568,11 @@ body.yj-has-lan-bar .yj-bookshelf-container {
   pointer-events: none;
   z-index: 15;
 }
+.yj-reader-status-strip.is-bleed {
+  color: rgba(255, 255, 255, 0.85);
+  opacity: 1;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+}
 #yj-st-chapter {
   flex: 1;
   min-width: 0;

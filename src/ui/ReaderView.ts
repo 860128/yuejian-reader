@@ -361,6 +361,8 @@ export class ReaderView {
       if (this.isClosed) return;
 
       this.hideLoadingOverlay();
+      this.stageEl.focus({ preventScroll: true });
+      this.maybeShowFirstReadGuide();
 
       this.milestoneTracker = new ReadingMilestoneTracker({
         bookId: this.book.id,
@@ -447,6 +449,8 @@ export class ReaderView {
 
     this.stageEl = document.createElement('div');
     this.stageEl.className = 'yj-reader-stage';
+    this.stageEl.tabIndex = -1;
+    this.stageEl.style.outline = 'none';
 
     this.viewportEl = document.createElement('div');
     this.viewportEl.className = 'yj-reader-viewport';
@@ -612,6 +616,7 @@ export class ReaderView {
     const isBleed = Boolean(this.book.isMangaMode && this.book.mangaBleed);
     this.shellEl.style.background = isBleed ? '#0d0d0f' : bgMap[this.settings.theme];
     this.shellEl.style.color = isBleed ? '#e4e4e7' : fgMap[this.settings.theme];
+    this.statusStripEl?.classList.toggle('is-bleed', isBleed);
   }
 
   private handleDocLoad(doc: Document, index?: number): void {
@@ -623,7 +628,10 @@ export class ReaderView {
     this.attachCurlTouchToDoc(doc);
     const docCtrl = this.docCurlAborts.get(doc);
     if (docCtrl) {
-      doc.addEventListener('keydown', (e) => this.handleReaderKeydown(e), { signal: docCtrl.signal });
+      doc.addEventListener('keydown', (e) => this.handleReaderKeydown(e), {
+        capture: true,
+        signal: docCtrl.signal,
+      });
       doc.addEventListener('wheel', (e) => this.handleReaderWheel(e), {
         passive: false,
         signal: docCtrl.signal,
@@ -927,7 +935,10 @@ export class ReaderView {
     this.desktopInputAbort?.abort();
     const ctrl = new AbortController();
     this.desktopInputAbort = ctrl;
-    window.addEventListener('keydown', (e) => this.handleReaderKeydown(e), { signal: ctrl.signal });
+    window.addEventListener('keydown', (e) => this.handleReaderKeydown(e), {
+      capture: true,
+      signal: ctrl.signal,
+    });
     window.addEventListener('wheel', (e) => this.handleReaderWheel(e), {
       passive: false,
       capture: true,
@@ -3409,6 +3420,26 @@ export class ReaderView {
       this.loadingOverlayEl.remove();
       this.loadingOverlayEl = null;
     }
+  }
+
+  private maybeShowFirstReadGuide(): void {
+    const GUIDE_KEY = 'yj_reader_guide_seen_v1';
+    try {
+      if (localStorage.getItem(GUIDE_KEY) === '1') return;
+      localStorage.setItem(GUIDE_KEY, '1');
+    } catch {
+      return;
+    }
+    const tip = document.createElement('div');
+    tip.style.cssText =
+      'position:absolute;left:50%;bottom:calc(36px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:45;background:rgba(15,23,42,0.88);color:#fff;padding:9px 16px;border-radius:999px;font-size:12px;white-space:nowrap;max-width:calc(100% - 28px);overflow:hidden;text-overflow:ellipsis;box-shadow:0 6px 20px rgba(0,0,0,0.28);cursor:pointer;';
+    tip.textContent = isNativeAndroid()
+      ? '轻点屏幕中间唤出工具栏与目录 · 左右滑动翻页'
+      : '点击画面中间唤出工具栏 · 支持键盘 ← / → / 空格 翻页';
+    const dismiss = () => tip.remove();
+    tip.addEventListener('click', dismiss);
+    this.stageEl.appendChild(tip);
+    window.setTimeout(dismiss, 5500);
   }
 
   public close(): void {
