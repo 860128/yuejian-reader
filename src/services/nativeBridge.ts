@@ -1,5 +1,6 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { saveBookBlob } from './db';
+import { probeRemoteRangeFile } from './remoteRangeFile';
 import type {
   BookRecord,
   BookUploadedEvent,
@@ -195,20 +196,85 @@ export async function pickLocalBookFiles(): Promise<{
   });
 }
 
+export interface LoadBookFileOptions {
+  onProgress?: (loaded: number, total: number) => void;
+  onStage?: (stage: 'range-ready' | 'downloading' | 'reading-local') => void;
+  preferRange?: boolean;
+  signal?: AbortSignal;
+}
+
+function guessMimeType(format?: string, fileName?: string): string {
+  const f = (format || '').toLowerCase();
+  const n = (fileName || '').toLowerCase();
+  if (f === 'pdf' || n.endsWith('.pdf')) return 'application/pdf';
+  if (f === 'epub' || n.endsWith('.epub')) return 'application/epub+zip';
+  if (f === 'cbz' || n.endsWith('.cbz')) return 'application/vnd.comicbook+zip';
+  return '';
+}
+
+function linkAbortSignals(parent: AbortSignal | undefined, child: AbortController): () => void {
+  if (!parent) return () => {};
+  if (parent.aborted) {
+    child.abort(parent.reason);
+    return () => {};
+  }
+  const onAbort = () => child.abort(parent.reason);
+  parent.addEventListener('abort', onAbort, { once: true });
+  return () => parent.removeEventListener('abort', onAbort);
+}
+
 export async function loadBookFile(
   book: BookRecord,
   webBlobFallback?: Blob,
-  onProgress?: (loaded: number, total: number) => void
+  onProgressOrOptions?: ((loaded: number, total: number) => void) | LoadBookFileOptions
 ): Promise<File> {
+  const opts: LoadBookFileOptions =
+    typeof onProgressOrOptions === 'function'
+      ? { onProgress: onProgressOrOptions }
+      : (onProgressOrOptions ?? {});
+  const { onProgress, onStage, preferRange = false, signal } = opts;
+
   if (isNativeAndroid() && book.nativePath) {
+    onStage?.('reading-local');
     const srcUrl = Capacitor.convertFileSrc(book.nativePath);
-    const response = await fetch(srcUrl);
+    const response = await fetch(srcUrl, { signal });
     if (!response.ok) {
       throw new Error(`无法读取本地书籍文件 (HTTP ${response.status}): ${book.fileName}`);
     }
+    const totalHeader = Number(response.headers.get('content-length') || 0);
+    const total = totalHeader > 0 ? totalHeader : book.fileSize || 0;
+    const mimeType = response.headers.get('content-type') || guessMimeType(book.format, book.fileName) || undefined;
+
+    if (response.body && typeof response.body.getReader === 'function' && total > 0) {
+      const reader = response.body.getReader();
+      const chunks: BlobPart[] = [];
+      let loaded = 0;
+      let lastNotifyAt = 0;
+      while (true) {
+        if (signal?.aborted) {
+          await reader.cancel().catch(() => {});
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          chunks.push(value);
+          loaded += value.byteLength;
+          const now = Date.now();
+          if (now - lastNotifyAt >= 100) {
+            lastNotifyAt = now;
+            onProgress?.(loaded, total);
+          }
+        }
+      }
+      onProgress?.(loaded, total);
+      const blob = new Blob(chunks, { type: mimeType });
+      return new File([blob], book.fileName, { type: blob.type || mimeType });
+    }
+
     const blob = await response.blob();
     return new File([blob], book.fileName, {
-      type: blob.type || undefined,
+      type: blob.type || mimeType,
     });
   }
 
@@ -219,11 +285,38 @@ export async function loadBookFile(
       });
     }
     const streamUrl = `${window.location.origin}/api/book-file?path=${encodeURIComponent(book.nativePath)}`;
+    const isRangeEligible =
+      preferRange &&
+      (book.format === 'pdf' || book.format === 'epub' || book.format === 'cbz') &&
+      (book.fileSize === 0 || book.fileSize >= 4 * 1024 * 1024);
+
+    if (isRangeEligible) {
+      const rangeFile = await probeRemoteRangeFile({
+        url: streamUrl,
+        name: book.fileName,
+        fallbackType: guessMimeType(book.format, book.fileName),
+        signal,
+      });
+      if (rangeFile) {
+        onStage?.('range-ready');
+        return rangeFile as unknown as File;
+      }
+    }
+
+    onStage?.('downloading');
     const ctrl = new AbortController();
-    let timer = setTimeout(() => ctrl.abort(), 15_000);
+    const unlinkExternal = linkAbortSignals(signal, ctrl);
+    let timedOut = false;
+    let timer = setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+    }, 15_000);
     const resetIdleTimer = (ms: number) => {
       clearTimeout(timer);
-      timer = setTimeout(() => ctrl.abort(), ms);
+      timer = setTimeout(() => {
+        timedOut = true;
+        ctrl.abort();
+      }, ms);
     };
 
     try {
@@ -272,12 +365,16 @@ export async function loadBookFile(
         type: blob.type || mimeType,
       });
     } catch (e) {
-      if ((e as Error)?.name === 'AbortError') {
+      if (signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      if (timedOut || (e as Error)?.name === 'AbortError') {
         throw new Error(`连接手机超时（请唤醒手机屏幕或确认开启电脑端服务）：${book.title || book.fileName}`);
       }
       throw e;
     } finally {
       clearTimeout(timer);
+      unlinkExternal();
     }
   }
 

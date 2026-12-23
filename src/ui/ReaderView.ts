@@ -21,6 +21,7 @@ import { estimateWordCount } from '../services/bookClassifier';
 import { isLanClientActive, pullStateFromPhone, pushStateToPhone } from '../services/lanSync';
 import { recordAchievementAction, syncAndCheckAchievements } from '../services/achievements';
 import { isNativeAndroid, loadBookFile, setNativeSelectionMenuSuppressed } from '../services/nativeBridge';
+import { isRemoteRangeFile, type RemoteRangeFile } from '../services/remoteRangeFile';
 import { copyTextToClipboard } from '../services/clipboard';
 import { BookNotesFilter, buildBookNoteEntries } from './bookNotesEntries';
 import { FoliateEngine, RelocateInfo, SelectionInfo, TocItem } from '../reader/FoliateEngine';
@@ -131,6 +132,10 @@ export class ReaderView {
   private zoomBarHovered = false;
   private zoomAchievementRecorded = false;
   private isClosed = false;
+  private loadingOverlayEl: HTMLDivElement | null = null;
+  private mountAbortCtrl: AbortController | null = null;
+  private activeRangeFile: RemoteRangeFile | null = null;
+  private prewarmedIndices = new Set<number>();
   private lastStageTapAt = 0;
   private spreadModal: MangaSpreadModal | null = null;
   private sheetBackdropEl: HTMLDivElement | null = null;
@@ -218,6 +223,17 @@ export class ReaderView {
 
     this.buildShell();
     this.applyAppThemeToShell();
+    this.mountAbortCtrl?.abort();
+    this.mountAbortCtrl = new AbortController();
+    this.activeRangeFile?.abort();
+    this.activeRangeFile = null;
+    this.prewarmedIndices.clear();
+    const loadStartedAt = Date.now();
+    const sizeLabel = this.book.fileSize > 0 ? ` (${(this.book.fileSize / 1024 / 1024).toFixed(1)} MB)` : '';
+    this.showLoadingOverlay(
+      `正在准备打开${sizeLabel}…`,
+      this.book.progress > 0.01 ? `将自动定位到上次进度 ${Math.round(this.book.progress * 100)}%` : '正在连接书籍资源…'
+    );
 
     await this.engine.mount(this.viewportEl);
     if (this.isClosed) return;
@@ -236,21 +252,46 @@ export class ReaderView {
       this.markZoomAchievementUsed(scale);
     });
 
+    const loadOpts = {
+      preferRange: true,
+      signal: this.mountAbortCtrl.signal,
+      onStage: (stage: 'range-ready' | 'downloading' | 'reading-local') => {
+        if (this.isClosed) return;
+        if (stage === 'range-ready') {
+          const mb = this.book.fileSize > 0 ? `${(this.book.fileSize / 1024 / 1024).toFixed(1)} MB` : '大文件';
+          this.setLoadingState(`已开启按需流式加载（${mb}，仅拉取当前页）`, '正在解析目录与定位进度…', null);
+        } else if (stage === 'downloading') {
+          this.setLoadingState('正在从手机端缓存书籍…', '首次加载需传输文件，请保持屏幕常亮', 0);
+        } else {
+          this.setLoadingState('正在读取本地书籍文件…', '', 0);
+        }
+      },
+      onProgress: (loaded: number, total: number) => {
+        if (this.isClosed) return;
+        const prefix = isNativeAndroid() ? '正在读取本地文件…' : '正在从手机端下载…';
+        this.updateLoadingProgress(loaded, total, loadStartedAt, prefix);
+      },
+    };
+
     try {
       const blob = await getBookBlob(this.book.id);
       if (this.isClosed) return;
       let file: File;
       try {
-        file = await loadBookFile(this.book, blob);
+        file = await loadBookFile(this.book, blob, loadOpts);
       } catch (loadErr) {
+        if (this.isClosed || (loadErr as Error)?.name === 'AbortError') {
+          return;
+        }
         const msg = (loadErr as Error)?.message || '';
         if (!isNativeAndroid() && isLanClientActive() && msg.includes('HTTP 404')) {
+          this.setLoadingState('正在同步最新文件路径…', '', null);
           const synced = await pullStateFromPhone();
           if (this.isClosed) return;
           const refreshed = await getBook(this.book.id);
           if (synced && refreshed && refreshed.nativePath && refreshed.nativePath !== this.book.nativePath) {
             this.book = refreshed;
-            file = await loadBookFile(this.book, blob);
+            file = await loadBookFile(this.book, blob, loadOpts);
           } else {
             throw loadErr;
           }
@@ -259,6 +300,20 @@ export class ReaderView {
         }
       }
       if (this.isClosed) return;
+
+      if (isRemoteRangeFile(file)) {
+        this.activeRangeFile = file;
+        const mb = `${(file.size / 1024 / 1024).toFixed(1)} MB`;
+        this.setLoadingState(
+          `已开启按需流式加载（${mb}，仅加载当前页）`,
+          '正在解析目录并定位到上次阅读位置…',
+          null
+        );
+      } else {
+        const pctHint =
+          this.book.progress > 0.01 ? `准备定位到 ${Math.round(this.book.progress * 100)}%` : '马上就绪…';
+        this.setLoadingState('正在解析目录与排版…', pctHint, null);
+      }
 
       await this.engine.openFile(file, this.book, this.settings);
       if (this.isClosed) return;
@@ -291,6 +346,7 @@ export class ReaderView {
           this.book.mangaScroll !== false);
 
       if (shouldEnterMangaScroll) {
+        this.setLoadingState('正在加载当前漫画页面…', '周边页面会在阅读时自动缓冲', null);
         await this.enterMangaScrollMode(
           typeof this.initialJump?.sectionIndex === 'number'
             ? this.initialJump.sectionIndex
@@ -303,6 +359,8 @@ export class ReaderView {
         }
       }
       if (this.isClosed) return;
+
+      this.hideLoadingOverlay();
 
       this.milestoneTracker = new ReadingMilestoneTracker({
         bookId: this.book.id,
@@ -338,7 +396,8 @@ export class ReaderView {
         isDark: this.settings.theme === 'dark' || Boolean(this.book.mangaBleed),
       });
     } catch (e) {
-      if (this.isClosed) return;
+      if (this.isClosed || (e as Error)?.name === 'AbortError') return;
+      this.hideLoadingOverlay();
       this.viewportEl.style.display = '';
       this.viewportEl.innerHTML = `<div style="padding:48px 24px; text-align:center; color:#d4d4d8; display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%; box-sizing:border-box;">
         <div style="font-size:28px; margin-bottom:10px;">⚠️</div>
@@ -1066,6 +1125,15 @@ export class ReaderView {
     }
 
     this.updateFixedPageFab();
+
+    if (this.activeRangeFile && this.isMediaBook() && !this.mangaScroll) {
+      const nextIdx = info.index + 1;
+      const sections = (this.engine.view?.book as FoliateBookLike | undefined)?.sections;
+      if (sections && nextIdx >= 0 && nextIdx < sections.length && !this.prewarmedIndices.has(nextIdx)) {
+        this.prewarmedIndices.add(nextIdx);
+        void sections[nextIdx]?.load?.().catch(() => {});
+      }
+    }
 
     if ((info.fraction || 0) >= 0.98 && !this.book.isFinished && !this.finishPromptShown) {
       this.finishPromptShown = true;
@@ -3182,8 +3250,175 @@ export class ReaderView {
     void setNativeSelectionMenuSuppressed(true);
   }
 
+  private ensureLoadingOverlayStyles(): void {
+    const id = 'yj-reader-loading-styles';
+    if (document.getElementById(id)) return;
+    const style = document.createElement('style');
+    style.id = id;
+    style.textContent = `
+      .yj-reader-loading {
+        position: absolute;
+        inset: 0;
+        z-index: 60;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        padding: 28px 24px;
+        box-sizing: border-box;
+        background: var(--yj-bg, #ffffff);
+        color: var(--yj-text-primary, #1c1c1e);
+        text-align: center;
+      }
+      .yj-reader-loading.is-dark {
+        background: #0d0d0f;
+        color: #f4f4f5;
+      }
+      .yj-rl-cover {
+        width: 96px;
+        height: 134px;
+        border-radius: 10px;
+        object-fit: cover;
+        box-shadow: 0 10px 26px rgba(0, 0, 0, 0.22);
+      }
+      .yj-rl-title {
+        font-size: 16px;
+        font-weight: 700;
+        max-width: 320px;
+        line-height: 1.4;
+      }
+      .yj-rl-row {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 13px;
+        opacity: 0.9;
+      }
+      .yj-rl-spinner {
+        width: 15px;
+        height: 15px;
+        border: 2px solid rgba(59, 130, 246, 0.28);
+        border-top-color: #3b82f6;
+        border-radius: 50%;
+        animation: yj-rl-spin 0.8s linear infinite;
+        flex-shrink: 0;
+      }
+      @keyframes yj-rl-spin {
+        to { transform: rotate(360deg); }
+      }
+      .yj-rl-bar {
+        width: min(280px, 76vw);
+        height: 6px;
+        border-radius: 999px;
+        background: rgba(128, 128, 140, 0.24);
+        overflow: hidden;
+        position: relative;
+      }
+      .yj-rl-fill {
+        height: 100%;
+        width: 0%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #3b82f6, #60a5fa);
+        transition: width 120ms ease;
+      }
+      .yj-rl-bar.is-indeterminate .yj-rl-fill {
+        width: 38%;
+        position: absolute;
+        left: 0;
+        top: 0;
+        animation: yj-rl-indet 1.3s ease-in-out infinite;
+      }
+      @keyframes yj-rl-indet {
+        0% { transform: translateX(-110%); }
+        100% { transform: translateX(280%); }
+      }
+      .yj-rl-sub {
+        font-size: 12px;
+        opacity: 0.72;
+        max-width: 320px;
+        line-height: 1.5;
+        min-height: 18px;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  private showLoadingOverlay(statusText: string, subText = ''): void {
+    this.ensureLoadingOverlayStyles();
+    this.hideLoadingOverlay();
+    const el = document.createElement('div');
+    const isDark = this.settings.theme === 'dark' || Boolean(this.book.mangaBleed);
+    el.className = `yj-reader-loading${isDark ? ' is-dark' : ''}`;
+    const coverHtml = this.book.coverDataUrl
+      ? `<img class="yj-rl-cover" src="${escapeHtml(this.book.coverDataUrl)}" alt="" />`
+      : '';
+    el.innerHTML = `
+      ${coverHtml}
+      <div class="yj-rl-title">${escapeHtml(this.book.title)}</div>
+      <div class="yj-rl-row">
+        <span class="yj-rl-spinner"></span>
+        <span id="yj-rl-status">${escapeHtml(statusText)}</span>
+      </div>
+      <div class="yj-rl-bar is-indeterminate" id="yj-rl-bar">
+        <div class="yj-rl-fill" id="yj-rl-fill"></div>
+      </div>
+      <div class="yj-rl-sub" id="yj-rl-sub">${escapeHtml(subText)}</div>
+      <button type="button" id="yj-rl-cancel" class="yj-small-btn" style="margin-top:6px;">← 返回书架</button>
+    `;
+    el.querySelector('#yj-rl-cancel')?.addEventListener('click', () => this.close());
+    this.stageEl.appendChild(el);
+    this.loadingOverlayEl = el;
+  }
+
+  private setLoadingState(statusText: string, subText: string, percent: number | null): void {
+    const el = this.loadingOverlayEl;
+    if (!el) return;
+    const statusEl = el.querySelector<HTMLElement>('#yj-rl-status');
+    const subEl = el.querySelector<HTMLElement>('#yj-rl-sub');
+    const barEl = el.querySelector<HTMLElement>('#yj-rl-bar');
+    const fillEl = el.querySelector<HTMLElement>('#yj-rl-fill');
+    if (statusEl) statusEl.textContent = statusText;
+    if (subEl) subEl.textContent = subText;
+    if (barEl && fillEl) {
+      if (percent === null || !Number.isFinite(percent)) {
+        barEl.classList.add('is-indeterminate');
+        fillEl.style.width = '';
+      } else {
+        barEl.classList.remove('is-indeterminate');
+        fillEl.style.width = `${Math.max(2, Math.min(100, Math.round(percent)))}%`;
+      }
+    }
+  }
+
+  private updateLoadingProgress(loaded: number, total: number, startedAt: number, prefix: string): void {
+    const elapsedSec = Math.max(0.2, (Date.now() - startedAt) / 1000);
+    const speedMbps = loaded / 1024 / 1024 / elapsedSec;
+    const loadedMb = (loaded / 1024 / 1024).toFixed(1);
+    if (total > 0) {
+      const pct = Math.min(100, Math.round((loaded / total) * 100));
+      const totalMb = (total / 1024 / 1024).toFixed(1);
+      this.setLoadingState(`${prefix} ${pct}%`, `${loadedMb} MB / ${totalMb} MB · ${speedMbps.toFixed(1)} MB/s`, pct);
+    } else {
+      this.setLoadingState(prefix, `已接收 ${loadedMb} MB · ${speedMbps.toFixed(1)} MB/s`, null);
+    }
+  }
+
+  private hideLoadingOverlay(): void {
+    if (this.loadingOverlayEl) {
+      this.loadingOverlayEl.remove();
+      this.loadingOverlayEl = null;
+    }
+  }
+
   public close(): void {
     this.isClosed = true;
+    this.mountAbortCtrl?.abort();
+    this.mountAbortCtrl = null;
+    this.activeRangeFile?.abort();
+    this.activeRangeFile = null;
+    this.prewarmedIndices.clear();
+    this.hideLoadingOverlay();
     this.focusGuardAbort?.abort();
     this.focusGuardAbort = null;
     this.desktopInputAbort?.abort();

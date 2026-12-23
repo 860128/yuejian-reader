@@ -117,10 +117,14 @@ export const makePDF = async file => {
     transport.requestDataRange = (begin, end) => {
         file.slice(begin, end).arrayBuffer().then(chunk => {
             transport.onDataRange(begin, chunk)
+        }).catch(err => {
+            console.warn('PDF range read failed:', err)
         })
     }
     const pdf = await pdfjsLib.getDocument({
         range: transport,
+        rangeChunkSize: 262144,
+        length: file.size,
         cMapUrl: pdfjsPath('cmaps/'),
         standardFontDataUrl: pdfjsPath('standard_fonts/'),
         isEvalSupported: false,
