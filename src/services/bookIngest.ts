@@ -176,10 +176,20 @@ export async function ingestBookFile(opts: {
   nativePath?: string;
   fileSize?: number;
   autoShelf?: boolean;
+  preferredBookId?: string;
+  allowUpgradeProvisional?: boolean;
   onRestoredHistory?: (book: BookRecord, restoredNotesCount: number) => void;
   onDuplicateSkipped?: (book: BookRecord) => void;
 }): Promise<BookRecord> {
-  const { file, nativePath, fileSize = file.size, onRestoredHistory, onDuplicateSkipped } = opts;
+  const {
+    file,
+    nativePath,
+    fileSize = file.size,
+    preferredBookId,
+    allowUpgradeProvisional = false,
+    onRestoredHistory,
+    onDuplicateSkipped,
+  } = opts;
   const format = detectFormat(file.name) || 'epub';
   const parsedFile = cleanBookFileName(file.name);
   const cleanName = parsedFile.title;
@@ -353,6 +363,7 @@ export async function ingestBookFile(opts: {
 
   const allBooks = await getAllBooks({ includeRemoved: true });
   const existingActive =
+    (preferredBookId ? allBooks.find((b) => !b.isRemoved && b.id === preferredBookId) : undefined) ??
     (nativePath ? allBooks.find((b) => !b.isRemoved && b.nativePath === nativePath) : undefined) ??
     allBooks.find((b) => !b.isRemoved && b.contentHash && b.contentHash === contentHash) ??
     allBooks.find(
@@ -365,6 +376,44 @@ export async function ingestBookFile(opts: {
         normMetaKey(b.title) === normMetaKey(title)
     );
   if (existingActive) {
+    if (existingActive.provisional && allowUpgradeProvisional) {
+      const hasDifferentNewPath = Boolean(
+        nativePath && existingActive.nativePath && existingActive.nativePath !== nativePath
+      );
+      if (hasDifferentNewPath && isNativeAndroid()) {
+        await deleteNativeBookFile(nativePath).catch(() => {});
+      }
+      const nextNativePath =
+        !isNativeAndroid() && nativePath
+          ? nativePath
+          : existingActive.nativePath || nativePath;
+      const upgraded: BookRecord = {
+        ...existingActive,
+        title,
+        author,
+        format,
+        fileSize,
+        nativePath: nextNativePath,
+        fileName: file.name,
+        coverDataUrl: coverDataUrl || existingActive.coverDataUrl,
+        shelfIds: isMangaMode
+          ? Array.from(new Set([...(existingActive.shelfIds || []).filter((s) => s !== 'reading'), 'manga']))
+          : existingActive.shelfIds?.length
+            ? existingActive.shelfIds
+            : shelfIds,
+        isMangaMode: existingActive.isMangaMode || isMangaMode,
+        mangaRtl: existingActive.mangaRtl ?? mangaRtl,
+        mangaBleed: existingActive.mangaBleed ?? mangaBleed,
+        publisher: extracted.publisher || existingActive.publisher,
+        category: isMangaMode ? '漫画绘本' : category || existingActive.category,
+        wordCount,
+        contentHash: existingActive.contentHash || contentHash,
+        provisional: undefined,
+      };
+      await saveBook(upgraded);
+      return upgraded;
+    }
+
     let result = existingActive;
     const hasDifferentNewPath = Boolean(
       nativePath && existingActive.nativePath && existingActive.nativePath !== nativePath
@@ -435,10 +484,11 @@ export async function ingestBookFile(opts: {
       isRemoved: false,
       removedAt: undefined,
       fileKept: undefined,
+      provisional: undefined,
       contentHash,
     };
   } else {
-    const bookId = 'book_' + now + '_' + Math.random().toString(36).substring(2, 7);
+    const bookId = preferredBookId || ('book_' + now + '_' + Math.random().toString(36).substring(2, 7));
     record = {
       id: bookId,
       title,

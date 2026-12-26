@@ -1326,6 +1326,13 @@ export function mergeBookPair(
   const primary = remoteFresher ? remote : local;
   const secondary = remoteFresher ? local : remote;
 
+  // Prefer full parsed metadata over provisional placeholder while keeping fresher reading progress
+  const localProv = Boolean(local.provisional);
+  const remoteProv = Boolean(remote.provisional);
+  const metaWinner =
+    localProv && !remoteProv ? remote : !localProv && remoteProv ? local : primary;
+  const bothProvisional = localProv && remoteProv;
+
   const isRemoved = Boolean(primary.isRemoved);
   const fileKept = isRemoved ? (primary.fileKept ?? secondary.fileKept) : undefined;
   const resolvedNativePath =
@@ -1335,18 +1342,32 @@ export function mergeBookPair(
         ? remote.nativePath || local.nativePath
         : local.nativePath || remote.nativePath;
 
+  const mergedShelfIds =
+    metaWinner.shelfIds && metaWinner.shelfIds.length > 0
+      ? metaWinner.shelfIds
+      : primary.shelfIds;
+  const mergedManga = Boolean(metaWinner.isMangaMode ?? primary.isMangaMode);
+
   return {
     ...secondary,
     ...primary,
     id: local.id,
+    title: metaWinner.title || primary.title,
+    author: metaWinner.author || primary.author,
+    publisher: metaWinner.publisher || secondary.publisher,
+    category: metaWinner.category || primary.category,
+    shelfIds: mergedShelfIds,
+    isMangaMode: mergedManga || undefined,
+    mangaRtl: metaWinner.mangaRtl ?? primary.mangaRtl,
+    mangaBleed: metaWinner.mangaBleed ?? primary.mangaBleed,
     nativePath: resolvedNativePath,
     coverDataUrl: local.coverDataUrl || remote.coverDataUrl,
     wordCount:
       isMangaBook({
-        format: primary.format || 'epub',
-        isMangaMode: primary.isMangaMode,
-        category: primary.category,
-        shelfIds: primary.shelfIds,
+        format: metaWinner.format || primary.format || 'epub',
+        isMangaMode: mergedManga,
+        category: metaWinner.category || primary.category,
+        shelfIds: mergedShelfIds,
       })
         ? 0
         : Math.max(local.wordCount || 0, remote.wordCount || 0),
@@ -1356,6 +1377,7 @@ export function mergeBookPair(
     isRemoved,
     removedAt: isRemoved ? primary.removedAt ?? secondary.removedAt : undefined,
     fileKept,
+    provisional: bothProvisional ? true : undefined,
     contentHash: local.contentHash || remote.contentHash,
   };
 }

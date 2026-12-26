@@ -270,7 +270,15 @@ export function pushStateToPhone(opts?: { keepalive?: boolean }): Promise<boolea
 
 export async function uploadFileToPhone(
   file: File
-): Promise<{ ok: boolean; fileName: string; nativePath: string; fileSize: number }> {
+): Promise<{
+  ok: boolean;
+  fileName: string;
+  nativePath: string;
+  fileSize: number;
+  bookId?: string;
+  contentHash?: string;
+  duplicate?: boolean;
+}> {
   const res = await fetchWithTimeout(
     `/api/upload?name=${encodeURIComponent(file.name)}`,
     {
@@ -278,6 +286,7 @@ export async function uploadFileToPhone(
       headers: {
         'Content-Type': 'application/octet-stream',
       },
+      credentials: 'same-origin',
       body: file,
     },
     120_000
@@ -290,6 +299,9 @@ export async function uploadFileToPhone(
     fileName?: string;
     nativePath?: string;
     fileSize?: number;
+    bookId?: string;
+    contentHash?: string;
+    duplicate?: boolean;
     error?: string;
   };
   if (!data?.ok) {
@@ -302,7 +314,37 @@ export async function uploadFileToPhone(
     fileName: data.fileName || file.name,
     nativePath: data.nativePath || '',
     fileSize: data.fileSize || file.size,
+    bookId: data.bookId || undefined,
+    contentHash: data.contentHash || undefined,
+    duplicate: Boolean(data.duplicate),
   };
+}
+
+export async function pushBookCoverToPhone(
+  bookId: string,
+  coverDataUrl: string
+): Promise<boolean> {
+  if (!lanClientActive || !bookId || !coverDataUrl || !coverDataUrl.startsWith('data:image/')) {
+    return false;
+  }
+  if (coverDataUrl.length > 350_000) {
+    return false;
+  }
+  try {
+    const res = await fetchWithTimeout(
+      '/api/sync/cover',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ bookId, coverDataUrl }),
+      },
+      8000
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 async function pullCoversFromPhoneIfNeeded(): Promise<void> {

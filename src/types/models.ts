@@ -40,6 +40,7 @@ export interface BookRecord {
   removedAt?: number;
   fileKept?: boolean;
   contentHash?: string;
+  provisional?: boolean;
 }
 
 export interface ReadingDailyLog {
@@ -155,4 +156,6 @@ export interface BookUploadedEvent {
   nativePath: string;
   fileSize: number;
   uploadedAt: number;
+  bookId?: string;
+  contentHash?: string;
 }

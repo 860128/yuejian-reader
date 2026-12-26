@@ -66,13 +66,17 @@ class YueJianNativePlugin : Plugin() {
                 fileName: String,
                 nativePath: String,
                 fileSize: Long,
-                uploadedAt: Long
+                uploadedAt: Long,
+                bookId: String,
+                contentHash: String
             ) {
                 notifyListeners("bookUploaded", JSObject().apply {
                     put("fileName", fileName)
                     put("nativePath", nativePath)
                     put("fileSize", fileSize)
                     put("uploadedAt", uploadedAt)
+                    put("bookId", bookId)
+                    put("contentHash", contentHash)
                 })
             }
         })
@@ -212,6 +216,8 @@ class YueJianNativePlugin : Plugin() {
                     put("nativePath", item.optString("nativePath", ""))
                     put("fileSize", item.optLong("fileSize", 0L))
                     put("uploadedAt", item.optLong("uploadedAt", 0L))
+                    put("bookId", item.optString("bookId", ""))
+                    put("contentHash", item.optString("contentHash", ""))
                 }
             )
         }

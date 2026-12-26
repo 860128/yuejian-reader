@@ -26,6 +26,7 @@ import {
   markLanOfflineCached,
   onLanSyncStatusChange,
   pullStateFromPhone,
+  pushBookCoverToPhone,
   pushStateToPhone,
   submitLanPairingCode,
   syncPhoneSnapshotToNative,
@@ -90,9 +91,7 @@ class YueJianApp {
     this.uploadQueue = new NativeUploadQueue<BookRecord>({
       processor: (ev, progress) => this.processQueuedUpload(ev, progress),
       onBatchComplete: (summary) => {
-        if (this.lanServerRunning) {
-          void syncPhoneSnapshotToNative();
-        }
+        void syncPhoneSnapshotToNative();
         void this.refreshCurrentTabView();
         if (summary.succeeded > 0 && summary.failed > 0) {
           this.showToast(`已入库 ${summary.succeeded} 本新书，${summary.failed} 本失败`);
@@ -497,9 +496,9 @@ class YueJianApp {
     }
 
     const existingActive = (await getAllBooks({ includeRemoved: true })).find(
-      (b) => !b.isRemoved && b.nativePath === ev.nativePath
+      (b) => !b.isRemoved && ((ev.bookId && b.id === ev.bookId) || b.nativePath === ev.nativePath)
     );
-    if (existingActive) {
+    if (existingActive && !existingActive.provisional) {
       await acknowledgeUpload(ev.nativePath);
       return undefined;
     }
@@ -507,7 +506,7 @@ class YueJianApp {
     this.showToast(`正在入库新书 (${progress.index}/${progress.total})：${ev.fileName}`);
 
     const dummyBook = {
-      id: 'tmp',
+      id: ev.bookId || 'tmp',
       title: ev.fileName,
       author: '',
       format: detectFormat(ev.fileName)!,
@@ -527,6 +526,8 @@ class YueJianApp {
       file,
       nativePath: ev.nativePath,
       fileSize: ev.fileSize,
+      preferredBookId: ev.bookId || existingActive?.id,
+      allowUpgradeProvisional: true,
       onDuplicateSkipped: () => {
         duplicateSkipped = true;
       },
@@ -543,16 +544,12 @@ class YueJianApp {
       if (record.nativePath && record.nativePath !== ev.nativePath) {
         await deleteNativeBookFile(ev.nativePath).catch(() => {});
       }
-      if (this.lanServerRunning) {
-        void syncPhoneSnapshotToNative();
-      }
+      void syncPhoneSnapshotToNative();
       return undefined;
     }
     this.activeWifiModal?.notifyBookReceived(ev, record);
     await this.refreshCurrentTabView();
-    if (this.lanServerRunning) {
-      void syncPhoneSnapshotToNative();
-    }
+    void syncPhoneSnapshotToNative();
     return record;
   }
 
@@ -749,10 +746,12 @@ class YueJianApp {
       try {
         if (isLanClientActive()) {
           const uploaded = await uploadFileToPhone(wf);
-          await ingestBookFile({
+          const ingested = await ingestBookFile({
             file: wf,
             nativePath: uploaded.nativePath,
             fileSize: uploaded.fileSize,
+            preferredBookId: uploaded.bookId,
+            allowUpgradeProvisional: true,
             onRestoredHistory: (restored, count) => {
               restoredMsg =
                 count > 0
@@ -760,6 +759,9 @@ class YueJianApp {
                   : `已传至手机并恢复《${restored.title}》的历史进度`;
             },
           });
+          if (ingested.coverDataUrl) {
+            void pushBookCoverToPhone(ingested.id, ingested.coverDataUrl);
+          }
         } else {
           await ingestBookFile({
             file: wf,

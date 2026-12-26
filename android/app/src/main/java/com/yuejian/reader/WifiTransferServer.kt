@@ -45,7 +45,7 @@ class WifiTransferServer(
     private val syncIncomingFile: File,
     private val syncCoversFile: File,
     private val onSyncStatePushed: () -> Unit,
-    private val onFileUploaded: (file: File, originalName: String, fileSize: Long) -> Unit,
+    private val onFileUploaded: (file: File, originalName: String, fileSize: Long, bookId: String, contentHash: String) -> Unit,
     private val onActivity: (() -> Unit)? = null
 ) {
     companion object {
@@ -680,9 +680,9 @@ class WifiTransferServer(
                 isRead && (path == "/upload" || path == "/portal" || path == "/upload.html") -> servePortalHtml(output, isHead)
                 isRead && path == "/api/ping" -> {
                     val ver = try {
-                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.3.2"
+                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.3.3"
                     } catch (_: Exception) {
-                        "2.3.2"
+                        "2.3.3"
                     }
                     val authReq = isPairingEnabled(context)
                     sendJson(
@@ -728,6 +728,14 @@ class WifiTransferServer(
                         sendJson(output, 401, "Unauthorized", """{"ok":false,"error":"请输入手机端 6 位配对码","authRequired":true}""")
                     } else {
                         handleSyncPush(input, output, headers, socket)
+                    }
+                }
+                method == "POST" && path == "/api/sync/cover" -> {
+                    if (!authed) {
+                        drainSmallRequestBody(input, headers, socket)
+                        sendJson(output, 401, "Unauthorized", """{"ok":false,"error":"请输入手机端 6 位配对码","authRequired":true}""")
+                    } else {
+                        handleSyncCover(input, output, headers, socket)
                     }
                 }
                 method == "POST" && path == "/api/upload" -> {
@@ -1080,23 +1088,222 @@ class WifiTransferServer(
         }
     }
 
-    private fun serveSyncState(output: OutputStream, headOnly: Boolean = false) {
-        val bytes = synchronized(syncLock) {
-            if (syncStateFile.exists() && syncStateFile.isFile) {
-                try {
-                    syncStateFile.readBytes()
-                } catch (_: IOException) {
-                    null
-                }
-            } else {
-                null
+    private fun detectFormatFromName(name: String): String {
+        val lower = name.lowercase(Locale.ROOT)
+        return when {
+            lower.endsWith(".epub") -> "epub"
+            lower.endsWith(".pdf") -> "pdf"
+            lower.endsWith(".mobi") -> "mobi"
+            lower.endsWith(".azw3") || lower.endsWith(".azw") -> "azw3"
+            lower.endsWith(".fb2") || lower.endsWith(".fbz") || lower.endsWith(".fb2.zip") -> "fb2"
+            lower.endsWith(".cbz") -> "cbz"
+            lower.endsWith(".txt") -> "txt"
+            else -> "epub"
+        }
+    }
+
+    private fun cleanTitleFromFileName(name: String): String {
+        val base = name.substringAfterLast('/').substringAfterLast('\\').trim()
+        val lower = base.lowercase(Locale.ROOT)
+        val stripped = when {
+            lower.endsWith(".fb2.zip") -> base.dropLast(8)
+            else -> {
+                val dot = base.lastIndexOf('.')
+                if (dot > 0) base.substring(0, dot) else base
             }
         }
-        if (bytes == null || bytes.isEmpty()) {
-            sendJson(output, 200, "OK", """{"version":2,"empty":true}""", headOnly)
+        return stripped.trim().ifEmpty { base.ifEmpty { "未命名书籍" } }
+    }
+
+    private fun safeDeleteInsideBooksDir(nativePath: String?) {
+        if (nativePath.isNullOrBlank()) return
+        try {
+            val booksCanonical = booksDir.canonicalPath
+            val f = File(nativePath)
+            val targetCanonical = f.canonicalPath
+            if (targetCanonical.startsWith(booksCanonical + File.separator) && f.exists() && f.isFile) {
+                f.delete()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun serveSyncState(output: OutputStream, headOnly: Boolean = false) {
+        val mergedBytes = synchronized(syncLock) {
+            val root = try {
+                if (syncStateFile.exists() && syncStateFile.isFile) {
+                    val text = String(syncStateFile.readBytes(), StandardCharsets.UTF_8).trim()
+                    if (text.isNotEmpty()) JSONObject(text) else JSONObject().put("version", 2)
+                } else {
+                    JSONObject().put("version", 2)
+                }
+            } catch (_: Exception) {
+                JSONObject().put("version", 2)
+            }
+
+            val booksArr = root.optJSONArray("books") ?: org.json.JSONArray().also { root.put("books", it) }
+            val deletedBookIds = HashSet<String>()
+            val delArr = root.optJSONArray("deletedBookIds")
+            if (delArr != null) {
+                for (i in 0 until delArr.length()) {
+                    val did = delArr.optString(i, "").trim()
+                    if (did.isNotEmpty()) deletedBookIds.add(did)
+                }
+            }
+
+            val idToIndex = HashMap<String, Int>()
+            val pathToIndex = HashMap<String, Int>()
+            val hashToIndex = HashMap<String, Int>()
+            for (i in 0 until booksArr.length()) {
+                val b = booksArr.optJSONObject(i) ?: continue
+                val bid = b.optString("id", "").trim()
+                val bp = b.optString("nativePath", "").trim()
+                val bh = b.optString("contentHash", "").trim()
+                if (bid.isNotEmpty()) idToIndex[bid] = i
+                if (bp.isNotEmpty()) pathToIndex[bp] = i
+                if (bh.isNotEmpty()) hashToIndex[bh] = i
+            }
+
+            val pendingItems = LanServerController.listValidPendingUploads(context)
+            for (p in pendingItems) {
+                val pPath = p.optString("nativePath", "").trim()
+                val pName = p.optString("fileName", "").trim()
+                if (pPath.isEmpty() || pName.isEmpty()) continue
+                val pSize = p.optLong("fileSize", 0L)
+                val pUploadedAt = p.optLong("uploadedAt", System.currentTimeMillis())
+                val pBookId = p.optString("bookId", "").trim()
+                    .ifEmpty { "book_pending_${pUploadedAt}_${(pPath.hashCode() and 0xFFFF).toString(16)}" }
+                val pHash = p.optString("contentHash", "").trim()
+                val pFormat = p.optString("format", "").trim().ifEmpty { detectFormatFromName(pName) }
+
+                if (pBookId in deletedBookIds) continue
+
+                val matchedIdx = idToIndex[pBookId]
+                    ?: pathToIndex[pPath]
+                    ?: (if (pHash.isNotEmpty()) hashToIndex[pHash] else null)
+
+                if (matchedIdx != null) {
+                    val existing = booksArr.optJSONObject(matchedIdx) ?: continue
+                    val isRemoved = existing.optBoolean("isRemoved", false)
+                    if (!isRemoved) {
+                        continue
+                    }
+                    // Soft-removed book re-uploaded: restore provisionally with historical notes intact
+                    existing.put("isRemoved", false)
+                    existing.remove("removedAt")
+                    existing.put("fileKept", false)
+                    existing.put("nativePath", pPath)
+                    existing.put("fileName", pName)
+                    existing.put("fileSize", pSize)
+                    existing.put("provisional", true)
+                    existing.put("lastReadAt", maxOf(existing.optLong("lastReadAt", 0L), pUploadedAt))
+                    if (pHash.isNotEmpty() && existing.optString("contentHash", "").isEmpty()) {
+                        existing.put("contentHash", pHash)
+                    }
+                } else {
+                    val isCbz = pFormat == "cbz"
+                    val shelfIds = org.json.JSONArray().apply {
+                        put(
+                            when {
+                                pFormat == "pdf" -> "pdf"
+                                isCbz -> "manga"
+                                else -> "reading"
+                            }
+                        )
+                    }
+                    val provisional = JSONObject().apply {
+                        put("id", pBookId)
+                        put("title", cleanTitleFromFileName(pName))
+                        put("author", "未知作者")
+                        put("format", pFormat)
+                        put("fileSize", pSize)
+                        put("nativePath", pPath)
+                        put("fileName", pName)
+                        put("shelfIds", shelfIds)
+                        put("addedAt", pUploadedAt)
+                        put("lastReadAt", pUploadedAt)
+                        put("progress", 0)
+                        put("notesCount", 0)
+                        put("readingSeconds", 0)
+                        put("isFinished", false)
+                        put("isMangaMode", isCbz)
+                        put("mangaRtl", isCbz)
+                        put("mangaBleed", isCbz)
+                        put("provisional", true)
+                        if (pHash.isNotEmpty()) put("contentHash", pHash)
+                    }
+                    val newIdx = booksArr.length()
+                    booksArr.put(provisional)
+                    idToIndex[pBookId] = newIdx
+                    pathToIndex[pPath] = newIdx
+                    if (pHash.isNotEmpty()) hashToIndex[pHash] = newIdx
+                }
+            }
+
+            root.toString().toByteArray(StandardCharsets.UTF_8)
+        }
+        sendResponse(output, 200, "OK", "application/json; charset=utf-8", mergedBytes, headOnly = headOnly)
+    }
+
+    private fun handleSyncCover(
+        input: BufferedInputStream,
+        output: OutputStream,
+        headers: Map<String, String>,
+        socket: Socket
+    ) {
+        val mediaType = headers["content-type"]?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT) ?: ""
+        if (mediaType != "application/json") {
+            drainSmallRequestBody(input, headers, socket)
+            sendJson(output, 415, "Unsupported Media Type", """{"ok":false,"error":"Content-Type must be application/json"}""")
             return
         }
-        sendResponse(output, 200, "OK", "application/json; charset=utf-8", bytes, headOnly = headOnly)
+        val contentLength = headers["content-length"]?.toLongOrNull()
+        if (contentLength == null || contentLength < 10L || contentLength > 512L * 1024L) {
+            drainSmallRequestBody(input, headers, socket)
+            sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Invalid cover payload size"}""")
+            return
+        }
+
+        val baos = ByteArrayOutputStream(minOf(contentLength.toInt(), 65536))
+        val buf = ByteArray(8192)
+        var remaining = contentLength
+        while (remaining > 0L) {
+            val n = input.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+            if (n == -1) break
+            baos.write(buf, 0, n)
+            remaining -= n
+        }
+
+        val reqObj = try {
+            JSONObject(String(baos.toByteArray(), StandardCharsets.UTF_8))
+        } catch (_: Exception) {
+            null
+        }
+        val bookId = reqObj?.optString("bookId", "")?.trim().orEmpty()
+        val coverDataUrl = reqObj?.optString("coverDataUrl", "")?.trim().orEmpty()
+        if (bookId.isEmpty() || bookId.length > 128 ||
+            !coverDataUrl.startsWith("data:image/") || coverDataUrl.length > 350_000
+        ) {
+            sendJson(output, 400, "Bad Request", """{"ok":false,"error":"Invalid bookId or coverDataUrl"}""")
+            return
+        }
+
+        synchronized(syncLock) {
+            val coversObj = try {
+                if (syncCoversFile.exists() && syncCoversFile.isFile) {
+                    val txt = String(syncCoversFile.readBytes(), StandardCharsets.UTF_8).trim()
+                    if (txt.isNotEmpty()) JSONObject(txt) else JSONObject()
+                } else {
+                    JSONObject()
+                }
+            } catch (_: Exception) {
+                JSONObject()
+            }
+            coversObj.put(bookId, coverDataUrl)
+            syncCoversFile.parentFile?.mkdirs()
+            writeBytesAtomically(syncCoversFile, coversObj.toString().toByteArray(StandardCharsets.UTF_8))
+        }
+        sendJson(output, 200, "OK", """{"ok":true}""")
     }
 
     private fun serveSyncCovers(
@@ -1358,6 +1565,14 @@ class WifiTransferServer(
                 }
             }
 
+            val prevPending = LanServerController.listValidPendingUploads(context)
+            for (p in prevPending) {
+                val pBid = p.optString("bookId", "").trim()
+                if (pBid.isNotEmpty() && pBid !in prevDeletedBookIds) {
+                    existingBookIds.add(pBid)
+                }
+            }
+
             val newlyDeletedBooks = declaredDeletedIds.count { it in existingBookIds && it !in prevDeletedBookIds }
             val missingExistingBooks = existingBookIds.count { it !in effectiveIncomingBookIds }
             val suspiciousBookDrop =
@@ -1381,6 +1596,27 @@ class WifiTransferServer(
                 syncStateFile.parentFile?.mkdirs()
                 writeBytesAtomically(syncIncomingFile, encoded)
                 writeBytesAtomically(syncStateFile, encoded)
+
+                // Clean up pending entries & files that were deleted before phone ingested them
+                for (did in declaredDeletedIds) {
+                    val removedPath = LanServerController.removePendingUploadByBookId(context, did)
+                    safeDeleteInsideBooksDir(removedPath)
+                }
+                for (i in 0 until booksArr.length()) {
+                    val b = booksArr.optJSONObject(i) ?: continue
+                    if (b.optBoolean("isRemoved", false) && !b.optBoolean("fileKept", false)) {
+                        val bid = b.optString("id", "").trim()
+                        val bPath = b.optString("nativePath", "").trim()
+                        if (bid.isNotEmpty()) {
+                            val removedPath = LanServerController.removePendingUploadByBookId(context, bid)
+                            safeDeleteInsideBooksDir(removedPath)
+                        }
+                        if (bPath.isNotEmpty()) {
+                            LanServerController.removePendingUpload(context, bPath)
+                            safeDeleteInsideBooksDir(bPath)
+                        }
+                    }
+                }
                 false
             }
         }
@@ -1516,15 +1752,104 @@ class WifiTransferServer(
 
             completed = true
             val actualSize = destFile.length()
-            uploadedCounter.incrementAndGet()
-
-            try {
-                onFileUploaded(destFile, originalName, actualSize)
-            } catch (cbError: Exception) {
-                Log.e(TAG, "onFileUploaded callback failed", cbError)
+            val uploadedAt = System.currentTimeMillis()
+            val format = detectFormatFromName(originalName)
+            val contentHash = try {
+                LanServerController.computeBookFingerprint(destFile)
+            } catch (e: Exception) {
+                Log.w(TAG, "Fingerprint failed for $originalName: ${e.message}")
+                ""
             }
 
-            val json = """{"ok":true,"fileName":"${jsonEscape(originalName)}","nativePath":"${jsonEscape(destFile.absolutePath)}","fileSize":$actualSize}"""
+            var resolvedBookId = ""
+            var resolvedPath = destFile.absolutePath
+            var isDuplicate = false
+
+            synchronized(syncLock) {
+                val deletedBookIds = HashSet<String>()
+                var matchedActiveId = ""
+                var matchedActivePath = ""
+                var matchedRemovedId = ""
+
+                if (contentHash.isNotEmpty() && syncStateFile.exists() && syncStateFile.isFile) {
+                    try {
+                        val root = JSONObject(String(syncStateFile.readBytes(), StandardCharsets.UTF_8))
+                        val delArr = root.optJSONArray("deletedBookIds")
+                        if (delArr != null) {
+                            for (i in 0 until delArr.length()) {
+                                val did = delArr.optString(i, "").trim()
+                                if (did.isNotEmpty()) deletedBookIds.add(did)
+                            }
+                        }
+                        val booksArr = root.optJSONArray("books")
+                        if (booksArr != null) {
+                            for (i in 0 until booksArr.length()) {
+                                val b = booksArr.optJSONObject(i) ?: continue
+                                val bid = b.optString("id", "").trim()
+                                if (bid.isEmpty() || bid in deletedBookIds) continue
+                                if (b.optString("contentHash", "") == contentHash) {
+                                    if (!b.optBoolean("isRemoved", false)) {
+                                        val bp = b.optString("nativePath", "").trim()
+                                        if (bp.isNotEmpty() && File(bp).exists()) {
+                                            matchedActiveId = bid
+                                            matchedActivePath = bp
+                                            break
+                                        }
+                                    } else if (matchedRemovedId.isEmpty()) {
+                                        matchedRemovedId = bid
+                                    }
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+
+                if (matchedActiveId.isEmpty() && contentHash.isNotEmpty()) {
+                    val existingPending = LanServerController.findPendingByContentHash(context, contentHash)
+                    if (existingPending != null) {
+                        val pBid = existingPending.optString("bookId", "").trim()
+                        val pPath = existingPending.optString("nativePath", "").trim()
+                        if (pBid.isNotEmpty() && pBid !in deletedBookIds && pPath.isNotEmpty() && File(pPath).exists()) {
+                            matchedActiveId = pBid
+                            matchedActivePath = pPath
+                        }
+                    }
+                }
+
+                if (matchedActiveId.isNotEmpty()) {
+                    // Exact active duplicate already on disk — reuse ID & path, drop extra copy
+                    resolvedBookId = matchedActiveId
+                    resolvedPath = matchedActivePath
+                    isDuplicate = true
+                    safeDeleteInsideBooksDir(destFile.absolutePath)
+                } else {
+                    resolvedBookId = matchedRemovedId.ifEmpty {
+                        "book_${uploadedAt}_${UUID.randomUUID().toString().substring(0, 5)}"
+                    }
+                    LanServerController.recordPendingUpload(
+                        context = context,
+                        fileName = originalName,
+                        nativePath = destFile.absolutePath,
+                        fileSize = actualSize,
+                        uploadedAt = uploadedAt,
+                        bookId = resolvedBookId,
+                        contentHash = contentHash,
+                        format = format
+                    )
+                }
+            }
+
+            if (!isDuplicate) {
+                uploadedCounter.incrementAndGet()
+                try {
+                    onFileUploaded(destFile, originalName, actualSize, resolvedBookId, contentHash)
+                } catch (cbError: Exception) {
+                    Log.e(TAG, "onFileUploaded callback failed", cbError)
+                }
+            }
+
+            val json = """{"ok":true,"bookId":"${jsonEscape(resolvedBookId)}","contentHash":"${jsonEscape(contentHash)}","duplicate":$isDuplicate,"fileName":"${jsonEscape(originalName)}","nativePath":"${jsonEscape(resolvedPath)}","fileSize":$actualSize}"""
             sendJson(output, 200, "OK", json)
             touchActivity()
         } catch (e: Exception) {

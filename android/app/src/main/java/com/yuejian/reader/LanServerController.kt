@@ -8,6 +8,8 @@ import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.RandomAccessFile
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
@@ -44,7 +46,14 @@ object LanServerController {
     interface Listener {
         fun onStateChanged(running: Boolean, reason: String)
         fun onSyncPushed(pushedAt: Long)
-        fun onBookUploaded(fileName: String, nativePath: String, fileSize: Long, uploadedAt: Long)
+        fun onBookUploaded(
+            fileName: String,
+            nativePath: String,
+            fileSize: Long,
+            uploadedAt: Long,
+            bookId: String,
+            contentHash: String
+        )
     }
 
     private val serverLock = Any()
@@ -171,11 +180,10 @@ object LanServerController {
                     onSyncStatePushed = {
                         listener?.onSyncPushed(System.currentTimeMillis())
                     },
-                    onFileUploaded = { file, originalName, fileSize ->
+                    onFileUploaded = { file, originalName, fileSize, bookId, contentHash ->
                         val uploadedAt = System.currentTimeMillis()
                         val nativePath = file.absolutePath
-                        recordPendingUpload(appContext, originalName, nativePath, fileSize, uploadedAt)
-                        listener?.onBookUploaded(originalName, nativePath, fileSize, uploadedAt)
+                        listener?.onBookUploaded(originalName, nativePath, fileSize, uploadedAt, bookId, contentHash)
                     },
                     onActivity = {
                         refreshWakeLockBurst(appContext, force = false)
@@ -353,19 +361,78 @@ object LanServerController {
         }
     }
 
+    private fun fnv1aFeed(bytes: ByteArray, length: Int, seed: Int): Int {
+        var h = seed
+        for (i in 0 until length) {
+            h = h xor (bytes[i].toInt() and 0xFF)
+            h *= 0x01000193
+        }
+        return h
+    }
+
+    /**
+     * Bit-for-bit identical to src/services/bookIngest.ts `computeBookFingerprint`.
+     * Samples up to 64KB from head and tail + exact byte length (~1ms even on 200MB files).
+     */
+    fun computeBookFingerprint(file: File): String {
+        val size = file.length()
+        val chunk = minOf(65536L, size).toInt()
+        val headBuf = ByteArray(chunk)
+        val tailBuf = ByteArray(chunk)
+        if (chunk > 0) {
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek(0L)
+                var readHead = 0
+                while (readHead < chunk) {
+                    val n = raf.read(headBuf, readHead, chunk - readHead)
+                    if (n <= 0) break
+                    readHead += n
+                }
+                val tailStart = (size - chunk).coerceAtLeast(0L)
+                raf.seek(tailStart)
+                var readTail = 0
+                while (readTail < chunk) {
+                    val n = raf.read(tailBuf, readTail, chunk - readTail)
+                    if (n <= 0) break
+                    readTail += n
+                }
+            }
+        }
+        var h1 = 0x811c9dc5.toInt()
+        h1 = fnv1aFeed(headBuf, chunk, h1)
+        h1 = fnv1aFeed(tailBuf, chunk, h1 xor 0x9e3779b9.toInt())
+
+        var h2 = 0x01000193
+        h2 = fnv1aFeed(tailBuf, chunk, h2)
+        h2 = fnv1aFeed(headBuf, chunk, h2 xor size.toInt())
+
+        return String.format(
+            Locale.US,
+            "%08x%08x_%d",
+            h1.toLong() and 0xFFFFFFFFL,
+            h2.toLong() and 0xFFFFFFFFL,
+            size
+        )
+    }
+
     fun recordPendingUpload(
         context: Context,
         fileName: String,
         nativePath: String,
         fileSize: Long,
-        uploadedAt: Long
+        uploadedAt: Long,
+        bookId: String = "",
+        contentHash: String = "",
+        format: String = ""
     ) {
         synchronized(pendingLock) {
             val current = readPendingJsonArray(context)
             val updated = JSONArray()
             for (i in 0 until current.length()) {
                 val item = current.optJSONObject(i) ?: continue
-                if (item.optString("nativePath", "") != nativePath) {
+                val samePath = item.optString("nativePath", "") == nativePath
+                val sameBookId = bookId.isNotEmpty() && item.optString("bookId", "") == bookId
+                if (!samePath && !sameBookId) {
                     updated.put(item)
                 }
             }
@@ -375,9 +442,50 @@ object LanServerController {
                     put("nativePath", nativePath)
                     put("fileSize", fileSize)
                     put("uploadedAt", uploadedAt)
+                    if (bookId.isNotEmpty()) put("bookId", bookId)
+                    if (contentHash.isNotEmpty()) put("contentHash", contentHash)
+                    if (format.isNotEmpty()) put("format", format)
                 }
             )
             writePendingJsonArray(context, updated)
+        }
+    }
+
+    fun findPendingByContentHash(context: Context, contentHash: String): JSONObject? {
+        if (contentHash.isBlank()) return null
+        return synchronized(pendingLock) {
+            val current = readPendingJsonArray(context)
+            for (i in 0 until current.length()) {
+                val item = current.optJSONObject(i) ?: continue
+                val path = item.optString("nativePath", "")
+                if (item.optString("contentHash", "") == contentHash &&
+                    path.isNotEmpty() && File(path).exists()
+                ) {
+                    return@synchronized item
+                }
+            }
+            null
+        }
+    }
+
+    fun removePendingUploadByBookId(context: Context, bookId: String): String? {
+        if (bookId.isBlank()) return null
+        synchronized(pendingLock) {
+            val current = readPendingJsonArray(context)
+            val updated = JSONArray()
+            var removedPath: String? = null
+            for (i in 0 until current.length()) {
+                val item = current.optJSONObject(i) ?: continue
+                if (item.optString("bookId", "") == bookId) {
+                    removedPath = item.optString("nativePath", "").takeIf { it.isNotEmpty() }
+                } else {
+                    updated.put(item)
+                }
+            }
+            if (removedPath != null) {
+                writePendingJsonArray(context, updated)
+            }
+            return removedPath
         }
     }
 
