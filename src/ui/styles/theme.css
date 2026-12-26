@@ -313,6 +313,9 @@ body.yj-has-lan-bar .yj-bookshelf-container {
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: max(16px, env(safe-area-inset-top)) 12px max(16px, env(safe-area-inset-bottom));
+  box-sizing: border-box;
+  overscroll-behavior: contain;
   z-index: 1000;
   animation: yjFadeIn 0.2s ease-out;
 }
@@ -321,6 +324,12 @@ body.yj-has-lan-bar .yj-bookshelf-container {
   background-color: var(--yj-card-bg, #ffffff);
   width: 90%;
   max-width: 420px;
+  max-height: 86vh;
+  max-height: calc(100dvh - 32px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
   border-radius: 16px;
   box-shadow: var(--yj-shadow);
   padding: 20px;
@@ -330,6 +339,10 @@ body.yj-has-lan-bar .yj-bookshelf-container {
   border: 1px solid var(--yj-border);
   position: relative;
   z-index: 1001;
+}
+
+.yj-modal-card > * {
+  flex-shrink: 0;
 }
 
 @keyframes yjFadeIn {

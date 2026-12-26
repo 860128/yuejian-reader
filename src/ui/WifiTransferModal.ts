@@ -136,7 +136,7 @@ export class WifiTransferModal {
     }
 
     const qrTarget = info.url || 'http://192.168.1.100:8899';
-    const qrSvg = await QRCode.toString(qrTarget, { type: 'svg', margin: 1, width: 180 });
+    const qrSvg = await QRCode.toString(qrTarget, { type: 'svg', margin: 1, width: 148 });
     const uploadUrl = info.url ? `${info.url.replace(/\/$/, '')}/upload` : '';
     const formatCode = (code?: string) => {
       const c = (code || '').trim();
@@ -171,7 +171,7 @@ export class WifiTransferModal {
               ? `<div style="background:var(--yj-badge-bg); color:var(--yj-badge-text); padding:8px 12px; border-radius:8px; font-size:12px;">当前为浏览器演示环境（Android APK 内将开启真实手机局域网主机端口）。<a href="/wifi-portal-preview.html" target="_blank" style="color:inherit;font-weight:700;text-decoration:underline;margin-left:4px;">预览拖拽上传页 ↗</a></div>`
               : ''
           }
-          <div style="display:flex; justify-content:center; background:#fff; padding:12px; border-radius:12px; border:1px solid var(--yj-border);">
+          <div style="display:flex; justify-content:center; background:#fff; padding:8px; border-radius:12px; border:1px solid var(--yj-border);">
             ${qrSvg}
           </div>
           <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; background:var(--yj-hover); padding:10px 12px; border-radius:10px;">
