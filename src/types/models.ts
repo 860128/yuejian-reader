@@ -140,6 +140,8 @@ export interface WifiServerInfo {
   uploadedCount: number;
   pairingEnabled?: boolean;
   pairingCode?: string;
+  autoStartOnOpen?: boolean;
+  idleTimeoutMinutes?: number;
 }
 
 export interface NativePickedFile {

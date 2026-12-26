@@ -40,9 +40,11 @@ import {
   listStoredBookFiles,
   loadBookFile,
   onBookUploaded,
+  onLanServerStateChanged,
   onLanServerStopped,
   onLanSyncPushed,
   pickLocalBookFiles,
+  startWifiServer,
 } from './services/nativeBridge';
 import { BookshelfView } from './ui/BookshelfView';
 import { NotesHubView } from './ui/NotesHubView';
@@ -148,17 +150,24 @@ class YueJianApp {
 
     if (isNativeAndroid()) {
       await consumeIncomingPcSyncOnPhone();
-      const status = await getWifiServerStatus().catch(() => ({
+      await syncPhoneSnapshotToNative();
+      let status = await getWifiServerStatus().catch(() => ({
         running: false,
         url: '',
         ip: '',
         port: 0,
         uploadedCount: 0,
+        autoStartOnOpen: false,
+        idleTimeoutMinutes: 120,
       }));
-      this.setLanServerRunning(Boolean(status.running));
-      if (status.running) {
-        await syncPhoneSnapshotToNative();
+      if (!status.running && status.autoStartOnOpen) {
+        try {
+          status = await startWifiServer();
+        } catch {
+          // non-fatal auto-start failure
+        }
       }
+      this.setLanServerRunning(Boolean(status.running));
       this.bindPhoneLanHostSync();
     }
 
@@ -261,12 +270,16 @@ class YueJianApp {
       this.setLanServerRunning(false);
     });
 
+    void onLanServerStateChanged(({ running }) => {
+      this.setLanServerRunning(Boolean(running));
+    });
+
     onDbMutated(() => {
-      if (!this.lanServerRunning) return;
       if (this.phoneSyncPushTimer) clearTimeout(this.phoneSyncPushTimer);
+      const delayMs = this.lanServerRunning ? 700 : 1800;
       this.phoneSyncPushTimer = setTimeout(() => {
         void syncPhoneSnapshotToNative();
-      }, 700);
+      }, delayMs);
     });
 
     const handlePhoneResume = () => {
@@ -274,6 +287,10 @@ class YueJianApp {
         const merged = await consumeIncomingPcSyncOnPhone();
         if (merged) {
           await this.refreshCurrentTabView();
+        }
+        const st = await getWifiServerStatus().catch(() => null);
+        if (st) {
+          this.setLanServerRunning(Boolean(st.running));
         }
         await this.drainPendingAndOrphanedUploads();
         void syncMascotIconFromLogs();

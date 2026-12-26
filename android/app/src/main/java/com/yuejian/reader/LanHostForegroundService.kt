@@ -20,16 +20,18 @@ class LanHostForegroundService : Service() {
         private const val CHANNEL_NAME = "阅见电脑端保活服务"
         private const val NOTIFICATION_ID = 2101
         private const val EXTRA_URL = "lan_url"
+        private const val EXTRA_IDLE_MINUTES = "idle_minutes"
         private const val ACTION_START = "com.yuejian.reader.action.LAN_START"
         private const val ACTION_STOP = "com.yuejian.reader.action.LAN_STOP"
 
         @Volatile
         var onStopRequested: (() -> Unit)? = null
 
-        fun start(context: Context, url: String) {
+        fun start(context: Context, url: String, idleMinutes: Int = 120) {
             val intent = Intent(context, LanHostForegroundService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_URL, url)
+                putExtra(EXTRA_IDLE_MINUTES, idleMinutes)
             }
             ContextCompat.startForegroundService(context, intent)
         }
@@ -53,7 +55,8 @@ class LanHostForegroundService : Service() {
 
         ensureNotificationChannel()
         val url = intent?.getStringExtra(EXTRA_URL)?.takeIf { it.isNotBlank() } ?: "局域网服务"
-        val notification = buildNotification(url)
+        val idleMinutes = intent?.getIntExtra(EXTRA_IDLE_MINUTES, 120) ?: 120
+        val notification = buildNotification(url, idleMinutes)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
@@ -69,7 +72,10 @@ class LanHostForegroundService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        onStopRequested?.invoke()
+        try {
+            onStopRequested?.invoke()
+        } catch (_: Exception) {
+        }
         stopSelf()
     }
 
@@ -92,7 +98,14 @@ class LanHostForegroundService : Service() {
         }
     }
 
-    private fun buildNotification(url: String): Notification {
+    private fun formatIdleLabel(idleMinutes: Int): String {
+        return when {
+            idleMinutes >= 60 && idleMinutes % 60 == 0 -> "${idleMinutes / 60} 小时"
+            else -> "${idleMinutes} 分钟"
+        }
+    }
+
+    private fun buildNotification(url: String, idleMinutes: Int): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -105,10 +118,16 @@ class LanHostForegroundService : Service() {
         }
         val stopPending = PendingIntent.getService(this, 11, stopIntent, piFlags)
 
+        val contentText = if (idleMinutes > 0) {
+            "电脑访问 $url · 闲置 ${formatIdleLabel(idleMinutes)}自动关闭"
+        } else {
+            "电脑访问 $url · 息屏保持连接"
+        }
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("阅见电脑端服务运行中")
-            .setContentText("电脑访问 $url · 息屏保持连接")
+            .setContentText(contentText)
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)

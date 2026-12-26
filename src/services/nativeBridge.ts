@@ -13,6 +13,7 @@ export interface YueJianNativeInterface {
   stopWifiServer(): Promise<WifiServerInfo | void>;
   getWifiServerStatus(): Promise<WifiServerInfo>;
   setLanPairingConfig(options: { enabled?: boolean; regenerate?: boolean }): Promise<WifiServerInfo>;
+  setLanAutoConfig(options: { autoStartOnOpen?: boolean; idleTimeoutMinutes?: number }): Promise<WifiServerInfo>;
   pickLocalBookFiles(): Promise<{ files: NativePickedFile[] }>;
   deleteBookFile(options: { nativePath: string }): Promise<{ deleted: boolean }>;
   listPendingUploads(): Promise<{ uploads: BookUploadedEvent[] }>;
@@ -48,6 +49,10 @@ export interface YueJianNativeInterface {
   addListener(
     eventName: 'lanServerStopped',
     listenerFunc: () => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'lanServerStateChanged',
+    listenerFunc: (event: { running: boolean; reason?: string }) => void
   ): Promise<PluginListenerHandle>;
 }
 
@@ -107,6 +112,22 @@ export async function setLanPairingConfig(options: {
     };
   }
   return YueJianNative.setLanPairingConfig(options);
+}
+
+export async function setLanAutoConfig(options: {
+  autoStartOnOpen?: boolean;
+  idleTimeoutMinutes?: number;
+}): Promise<WifiServerInfo> {
+  if (!isNativeAndroid()) {
+    return {
+      ...DEFAULT_STOPPED_STATUS,
+      running: true,
+      autoStartOnOpen: Boolean(options.autoStartOnOpen),
+      idleTimeoutMinutes:
+        typeof options.idleTimeoutMinutes === 'number' ? options.idleTimeoutMinutes : 120,
+    };
+  }
+  return YueJianNative.setLanAutoConfig(options);
 }
 
 export async function onBookUploaded(
@@ -459,6 +480,18 @@ export async function onLanServerStopped(cb: () => void): Promise<() => void> {
     return () => {};
   }
   const handle = await YueJianNative.addListener('lanServerStopped', cb);
+  return () => {
+    void handle.remove().catch(() => {});
+  };
+}
+
+export async function onLanServerStateChanged(
+  cb: (ev: { running: boolean; reason?: string }) => void
+): Promise<() => void> {
+  if (!isNativeAndroid()) {
+    return () => {};
+  }
+  const handle = await YueJianNative.addListener('lanServerStateChanged', cb);
   return () => {
     void handle.remove().catch(() => {});
   };

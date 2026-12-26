@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
 import android.provider.OpenableColumns
@@ -36,128 +35,84 @@ class YueJianNativePlugin : Plugin() {
     companion object {
         private const val TAG = "YueJianNativePlugin"
         private const val COPY_BUFFER_SIZE = 65536
-        private const val PENDING_MANIFEST_FILE = "pending_uploads.json"
         private const val LAN_SYNC_STATE_FILE = "lan_sync_state.json"
         private const val LAN_SYNC_INCOMING_FILE = "lan_sync_incoming.json"
         private const val LAN_SYNC_COVERS_FILE = "lan_sync_covers.json"
-        private const val WAKE_LOCK_TIMEOUT_MS = 4 * 60 * 60 * 1000L // 4 hours max safety cap
     }
 
-    private val serverLock = Any()
-    private val pendingLock = Any()
     private val syncFileLock = Any()
     private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 
-    private var wifiServer: WifiTransferServer? = null
-    private var wifiLock: WifiManager.WifiLock? = null
-    private var wakeLock: PowerManager.WakeLock? = null
-    private var lastUploadedCount: Int = 0
+    override fun load() {
+        super.load()
+        LanServerController.setListener(object : LanServerController.Listener {
+            override fun onStateChanged(running: Boolean, reason: String) {
+                notifyListeners("lanServerStateChanged", JSObject().apply {
+                    put("running", running)
+                    put("reason", reason)
+                })
+                if (!running) {
+                    notifyListeners("lanServerStopped", JSObject())
+                }
+            }
 
-    private fun getBooksDir(): File {
-        val dir = context.getExternalFilesDir("books") ?: File(context.filesDir, "books")
-        if (!dir.exists()) {
-            dir.mkdirs()
-        }
-        return dir
+            override fun onSyncPushed(pushedAt: Long) {
+                notifyListeners("lanSyncPushed", JSObject().apply {
+                    put("pushedAt", pushedAt)
+                })
+            }
+
+            override fun onBookUploaded(
+                fileName: String,
+                nativePath: String,
+                fileSize: Long,
+                uploadedAt: Long
+            ) {
+                notifyListeners("bookUploaded", JSObject().apply {
+                    put("fileName", fileName)
+                    put("nativePath", nativePath)
+                    put("fileSize", fileSize)
+                    put("uploadedAt", uploadedAt)
+                })
+            }
+        })
     }
 
-    private fun getPendingManifestFile(): File {
-        return File(context.filesDir, PENDING_MANIFEST_FILE)
-    }
+    private fun getBooksDir(): File = LanServerController.getBooksDir(context)
 
     @PluginMethod
     fun startWifiServer(call: PluginCall) {
-        synchronized(serverLock) {
-            try {
-                val existing = wifiServer
-                if (existing != null && existing.isRunning) {
-                    call.resolve(buildStatusObject())
-                    return
-                }
-
-                acquireLocks()
-
-                val booksDir = getBooksDir()
-                val syncStateFile = File(context.filesDir, LAN_SYNC_STATE_FILE)
-                val syncIncomingFile = File(context.filesDir, LAN_SYNC_INCOMING_FILE)
-                val syncCoversFile = File(context.filesDir, LAN_SYNC_COVERS_FILE)
-                val server = WifiTransferServer(
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted = ContextCompat.checkSelfPermission(
                     context,
-                    booksDir,
-                    syncStateFile,
-                    syncIncomingFile,
-                    syncCoversFile,
-                    {
-                        val ev = JSObject().apply {
-                            put("pushedAt", System.currentTimeMillis())
-                        }
-                        notifyListeners("lanSyncPushed", ev)
-                    }
-                ) { file, originalName, fileSize ->
-                    val uploadedAt = System.currentTimeMillis()
-                    val nativePath = file.absolutePath
-                    recordPendingUpload(originalName, nativePath, fileSize, uploadedAt)
-
-                    val eventObj = JSObject().apply {
-                        put("fileName", originalName)
-                        put("nativePath", nativePath)
-                        put("fileSize", fileSize)
-                        put("uploadedAt", uploadedAt)
-                    }
-                    notifyListeners("bookUploaded", eventObj)
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted && activity != null) {
+                    ActivityCompat.requestPermissions(
+                        activity,
+                        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                        9101
+                    )
                 }
-
-                server.start()
-                wifiServer = server
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    val granted = ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.POST_NOTIFICATIONS
-                    ) == PackageManager.PERMISSION_GRANTED
-                    if (!granted && activity != null) {
-                        ActivityCompat.requestPermissions(
-                            activity,
-                            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                            9101
-                        )
-                    }
-                }
-
-                val ip = WifiTransferServer.getLanIpAddress(context)
-                val url = "http://$ip:${server.port}"
-                LanHostForegroundService.onStopRequested = {
-                    synchronized(serverLock) {
-                        stopServerInternal()
-                        notifyListeners("lanServerStopped", JSObject())
-                    }
-                }
-                LanHostForegroundService.start(context, url)
-
-                call.resolve(buildStatusObject())
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to start WiFi transfer server", e)
-                releaseLocks()
-                wifiServer?.stop()
-                wifiServer = null
-                call.reject("Failed to start WiFi server: ${e.message}", e)
             }
+            LanServerController.start(context)
+            call.resolve(buildStatusObject())
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to start WiFi transfer server", e)
+            call.reject("Failed to start WiFi server: ${e.message}", e)
         }
     }
 
     @PluginMethod
     fun stopWifiServer(call: PluginCall) {
-        synchronized(serverLock) {
-            stopServerInternal()
-            call.resolve(buildStatusObject())
-        }
+        LanServerController.stop(context, "plugin_stop")
+        call.resolve(buildStatusObject())
     }
 
     @PluginMethod
     fun getWifiServerStatus(call: PluginCall) {
-        synchronized(serverLock) {
-            call.resolve(buildStatusObject())
-        }
+        call.resolve(buildStatusObject())
     }
 
     @PluginMethod
@@ -238,7 +193,7 @@ class YueJianNativePlugin : Plugin() {
             } else {
                 false
             }
-            removePendingUpload(nativePath)
+            LanServerController.removePendingUpload(context, nativePath)
 
             call.resolve(JSObject().apply { put("deleted", deleted) })
         } catch (e: Exception) {
@@ -250,34 +205,16 @@ class YueJianNativePlugin : Plugin() {
     @PluginMethod
     fun listPendingUploads(call: PluginCall) {
         val resultArray = JSArray()
-        synchronized(pendingLock) {
-            val existing = readPendingJsonArray()
-            val validList = JSONArray()
-            var changed = false
-
-            for (i in 0 until existing.length()) {
-                val item = existing.optJSONObject(i) ?: continue
-                val nativePath = item.optString("nativePath", "")
-                if (nativePath.isNotEmpty() && File(nativePath).exists()) {
-                    validList.put(item)
-                    resultArray.put(
-                        JSObject().apply {
-                            put("fileName", item.optString("fileName", ""))
-                            put("nativePath", nativePath)
-                            put("fileSize", item.optLong("fileSize", 0L))
-                            put("uploadedAt", item.optLong("uploadedAt", 0L))
-                        }
-                    )
-                } else {
-                    changed = true
+        for (item in LanServerController.listValidPendingUploads(context)) {
+            resultArray.put(
+                JSObject().apply {
+                    put("fileName", item.optString("fileName", ""))
+                    put("nativePath", item.optString("nativePath", ""))
+                    put("fileSize", item.optLong("fileSize", 0L))
+                    put("uploadedAt", item.optLong("uploadedAt", 0L))
                 }
-            }
-
-            if (changed) {
-                writePendingJsonArray(validList)
-            }
+            )
         }
-
         call.resolve(JSObject().apply { put("uploads", resultArray) })
     }
 
@@ -289,7 +226,7 @@ class YueJianNativePlugin : Plugin() {
             return
         }
 
-        removePendingUpload(nativePath)
+        LanServerController.removePendingUpload(context, nativePath)
         call.resolve()
     }
 
@@ -410,22 +347,9 @@ class YueJianNativePlugin : Plugin() {
     }
 
     override fun handleOnDestroy() {
-        synchronized(serverLock) {
-            stopServerInternal()
-        }
+        LanServerController.setListener(null)
         ioExecutor.shutdownNow()
         super.handleOnDestroy()
-    }
-
-    private fun stopServerInternal() {
-        wifiServer?.let { server ->
-            lastUploadedCount = server.uploadedCount
-            server.stop()
-        }
-        wifiServer = null
-        LanHostForegroundService.onStopRequested = null
-        LanHostForegroundService.stop(context)
-        releaseLocks()
     }
 
     @PluginMethod
@@ -470,93 +394,35 @@ class YueJianNativePlugin : Plugin() {
 
     @PluginMethod
     fun setLanPairingConfig(call: PluginCall) {
-        synchronized(serverLock) {
-            val enabledArg = if (call.data.has("enabled")) call.getBoolean("enabled") else null
-            val regenerate = call.getBoolean("regenerate") ?: false
-            WifiTransferServer.updatePairingPrefs(context, enabled = enabledArg, regenerate = regenerate)
-            if (regenerate || enabledArg != null) {
-                wifiServer?.clearPairingSessions()
-            }
-            call.resolve(buildStatusObject())
+        val enabledArg = if (call.data.has("enabled")) call.getBoolean("enabled") else null
+        val regenerate = call.getBoolean("regenerate") ?: false
+        WifiTransferServer.updatePairingPrefs(context, enabled = enabledArg, regenerate = regenerate)
+        if (regenerate || enabledArg != null) {
+            LanServerController.clearPairingSessions(context)
         }
+        call.resolve(buildStatusObject())
+    }
+
+    @PluginMethod
+    fun setLanAutoConfig(call: PluginCall) {
+        val autoStartOnOpen = if (call.data.has("autoStartOnOpen")) call.getBoolean("autoStartOnOpen") else null
+        val idleTimeoutMinutes = if (call.data.has("idleTimeoutMinutes")) call.getInt("idleTimeoutMinutes") else null
+        LanServerController.updateAutoConfig(context, autoStartOnOpen, idleTimeoutMinutes)
+        call.resolve(buildStatusObject())
     }
 
     private fun buildStatusObject(): JSObject {
-        val server = wifiServer
-        val running = server?.isRunning == true
-        val port = if (running) server?.port ?: 0 else 0
-        val ip = if (running) WifiTransferServer.getLanIpAddress(context) else ""
-        val url = if (running && port > 0) "http://$ip:$port" else ""
-        val uploadedCount = server?.uploadedCount ?: lastUploadedCount
-        val pairingEnabled = WifiTransferServer.isPairingEnabled(context)
-        val pairingCode = if (pairingEnabled) WifiTransferServer.getOrCreatePairingCode(context) else ""
-
+        val st = LanServerController.getStatus(context)
         return JSObject().apply {
-            put("running", running)
-            put("ip", ip)
-            put("port", port)
-            put("url", url)
-            put("uploadedCount", uploadedCount)
-            put("pairingEnabled", pairingEnabled)
-            put("pairingCode", pairingCode)
-        }
-    }
-
-    private fun acquireLocks() {
-        try {
-            if (wifiLock == null) {
-                val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-                if (wm != null) {
-                    val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                    } else {
-                        @Suppress("DEPRECATION")
-                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
-                    }
-                    wifiLock = wm.createWifiLock(lockMode, "YueJian:WifiTransferLock").apply {
-                        setReferenceCounted(false)
-                    }
-                }
-            }
-            if (wifiLock?.isHeld == false) {
-                wifiLock?.acquire()
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Unable to acquire WifiLock: ${e.message}")
-        }
-
-        try {
-            if (wakeLock == null) {
-                val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                if (pm != null) {
-                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "YueJian:TransferWakeLock").apply {
-                        setReferenceCounted(false)
-                    }
-                }
-            }
-            if (wakeLock?.isHeld == false) {
-                wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Unable to acquire WakeLock: ${e.message}")
-        }
-    }
-
-    private fun releaseLocks() {
-        try {
-            if (wifiLock?.isHeld == true) {
-                wifiLock?.release()
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Error releasing WifiLock: ${e.message}")
-        }
-
-        try {
-            if (wakeLock?.isHeld == true) {
-                wakeLock?.release()
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Error releasing WakeLock: ${e.message}")
+            put("running", st.running)
+            put("ip", st.ip)
+            put("port", st.port)
+            put("url", st.url)
+            put("uploadedCount", st.uploadedCount)
+            put("pairingEnabled", st.pairingEnabled)
+            put("pairingCode", st.pairingCode)
+            put("autoStartOnOpen", st.autoStartOnOpen)
+            put("idleTimeoutMinutes", st.idleTimeoutMinutes)
         }
     }
 
@@ -653,78 +519,6 @@ class YueJianNativePlugin : Plugin() {
         }
 
         return cleaned.take(100)
-    }
-
-    private fun recordPendingUpload(fileName: String, nativePath: String, fileSize: Long, uploadedAt: Long) {
-        synchronized(pendingLock) {
-            val current = readPendingJsonArray()
-            val updated = JSONArray()
-
-            for (i in 0 until current.length()) {
-                val item = current.optJSONObject(i) ?: continue
-                if (item.optString("nativePath", "") != nativePath) {
-                    updated.put(item)
-                }
-            }
-
-            updated.put(
-                JSONObject().apply {
-                    put("fileName", fileName)
-                    put("nativePath", nativePath)
-                    put("fileSize", fileSize)
-                    put("uploadedAt", uploadedAt)
-                }
-            )
-            writePendingJsonArray(updated)
-        }
-    }
-
-    private fun removePendingUpload(nativePath: String) {
-        synchronized(pendingLock) {
-            val current = readPendingJsonArray()
-            val updated = JSONArray()
-            var removed = false
-
-            for (i in 0 until current.length()) {
-                val item = current.optJSONObject(i) ?: continue
-                if (item.optString("nativePath", "") == nativePath) {
-                    removed = true
-                } else {
-                    updated.put(item)
-                }
-            }
-
-            if (removed) {
-                writePendingJsonArray(updated)
-            }
-        }
-    }
-
-    private fun readPendingJsonArray(): JSONArray {
-        val file = getPendingManifestFile()
-        if (!file.exists()) return JSONArray()
-        return try {
-            val text = file.readText(Charsets.UTF_8).trim()
-            if (text.isEmpty()) JSONArray() else JSONArray(text)
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to read pending uploads manifest: ${e.message}")
-            JSONArray()
-        }
-    }
-
-    private fun writePendingJsonArray(array: JSONArray) {
-        val file = getPendingManifestFile()
-        val temp = File(file.parentFile, ".tmp_${PENDING_MANIFEST_FILE}")
-        try {
-            temp.writeText(array.toString(), Charsets.UTF_8)
-            if (!temp.renameTo(file)) {
-                file.writeText(array.toString(), Charsets.UTF_8)
-                temp.delete()
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to write pending uploads manifest", e)
-            if (temp.exists()) temp.delete()
-        }
     }
 
     @PluginMethod

@@ -12,6 +12,8 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.io.RandomAccessFile
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -43,12 +45,14 @@ class WifiTransferServer(
     private val syncIncomingFile: File,
     private val syncCoversFile: File,
     private val onSyncStatePushed: () -> Unit,
-    private val onFileUploaded: (file: File, originalName: String, fileSize: Long) -> Unit
+    private val onFileUploaded: (file: File, originalName: String, fileSize: Long) -> Unit,
+    private val onActivity: (() -> Unit)? = null
 ) {
     companion object {
         private const val TAG = "YueJianWifiServer"
         private const val START_PORT = 8899
         private const val MAX_PORT = 8915
+        const val DISCOVERY_UDP_PORT = 18898
         private const val MAX_HEADER_BYTES = 64 * 1024
         private const val MAX_REQUEST_TARGET_LEN = 4096
         private const val MAX_FILE_PARAM_LEN = 1024
@@ -61,12 +65,19 @@ class WifiTransferServer(
         private const val AUTH_PREFS_NAME = "yuejian_lan_auth_prefs"
         private const val KEY_PAIRING_ENABLED = "pairing_enabled"
         private const val KEY_PAIRING_CODE = "pairing_code"
+        private const val KEY_SESSIONS_JSON = "pairing_sessions_json"
+        private const val MAX_PERSISTED_SESSIONS = 20
         private const val PAIR_COOKIE_NAME = "yj_pair"
         private const val SESSION_TTL_MS = 30L * 24L * 60L * 60L * 1000L
         private const val MAX_PAIR_FAILS = 5
         private const val PAIR_LOCKOUT_MS = 30_000L
         private val ALLOWED_BOOK_FORMATS = setOf("epub", "pdf", "txt", "mobi", "azw3", "fb2", "cbz")
         private val secureRandom = SecureRandom()
+
+        fun clearPersistedPairingSessions(context: Context) {
+            val prefs = context.applicationContext.getSharedPreferences(AUTH_PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().remove(KEY_SESSIONS_JSON).apply()
+        }
 
         fun isPairingEnabled(context: Context): Boolean {
             val prefs = context.applicationContext.getSharedPreferences(AUTH_PREFS_NAME, Context.MODE_PRIVATE)
@@ -176,12 +187,74 @@ class WifiTransferServer(
     private val running = AtomicBoolean(false)
     private val uploadedCounter = AtomicInteger(0)
     private val syncLock = Any()
+    private val sessionsLock = Any()
     private val validSessions = ConcurrentHashMap<String, Long>()
     private val pairFailures = ConcurrentHashMap<String, Pair<Int, Long>>()
+
+    @Volatile
+    var lastActivityAt: Long = System.currentTimeMillis()
+        private set
+
+    init {
+        loadPersistedSessions()
+    }
+
+    private fun touchActivity() {
+        lastActivityAt = System.currentTimeMillis()
+        onActivity?.invoke()
+    }
+
+    private fun loadPersistedSessions() {
+        try {
+            val prefs = context.applicationContext.getSharedPreferences(AUTH_PREFS_NAME, Context.MODE_PRIVATE)
+            val raw = prefs.getString(KEY_SESSIONS_JSON, "")?.trim().orEmpty()
+            if (raw.isEmpty()) return
+            val obj = JSONObject(raw)
+            val now = System.currentTimeMillis()
+            var pruned = false
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val token = keys.next()
+                val expiresAt = obj.optLong(token, 0L)
+                if (token.isNotBlank() && expiresAt > now) {
+                    validSessions[token] = expiresAt
+                } else {
+                    pruned = true
+                }
+            }
+            if (pruned) {
+                persistSessions()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to load persisted pairing sessions: ${e.message}")
+        }
+    }
+
+    private fun persistSessions() {
+        synchronized(sessionsLock) {
+            try {
+                val now = System.currentTimeMillis()
+                val alive = validSessions.entries
+                    .filter { it.value > now }
+                    .sortedByDescending { it.value }
+                    .take(MAX_PERSISTED_SESSIONS)
+                validSessions.keys.retainAll(alive.map { it.key }.toSet())
+                val obj = JSONObject()
+                for (entry in alive) {
+                    obj.put(entry.key, entry.value)
+                }
+                val prefs = context.applicationContext.getSharedPreferences(AUTH_PREFS_NAME, Context.MODE_PRIVATE)
+                prefs.edit().putString(KEY_SESSIONS_JSON, obj.toString()).apply()
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to persist pairing sessions: ${e.message}")
+            }
+        }
+    }
 
     fun clearPairingSessions() {
         validSessions.clear()
         pairFailures.clear()
+        clearPersistedPairingSessions(context)
     }
 
     private fun extractCookieToken(cookieHeader: String?): String? {
@@ -205,6 +278,7 @@ class WifiTransferServer(
         val expiresAt = validSessions[token] ?: return false
         if (System.currentTimeMillis() > expiresAt) {
             validSessions.remove(token)
+            persistSessions()
             return false
         }
         return true
@@ -277,6 +351,7 @@ class WifiTransferServer(
         pairFailures.remove(remoteIp)
         val token = generateSessionToken()
         validSessions[token] = now + SESSION_TTL_MS
+        persistSessions()
         val cookieHeader = "Set-Cookie: $PAIR_COOKIE_NAME=$token; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000"
         sendJson(
             output,
@@ -290,6 +365,9 @@ class WifiTransferServer(
     private var serverSocket: ServerSocket? = null
     private var executor: ExecutorService? = null
     private var acceptThread: Thread? = null
+    private var discoverySocket: DatagramSocket? = null
+    private var discoveryThread: Thread? = null
+    private var announceThread: Thread? = null
 
     @Volatile
     var port: Int = 0
@@ -334,6 +412,7 @@ class WifiTransferServer(
 
         serverSocket = boundSocket
         port = boundPort
+        lastActivityAt = System.currentTimeMillis()
         running.set(true)
 
         val pool = ThreadPoolExecutor(
@@ -384,13 +463,121 @@ class WifiTransferServer(
         acceptThread = thread
         thread.start()
 
+        startDiscoveryResponder(boundPort)
+        broadcastOnlineAnnouncement(boundPort)
+
         return boundPort
+    }
+
+    private fun startDiscoveryResponder(httpPort: Int) {
+        try {
+            val socket = DatagramSocket(null).apply {
+                reuseAddress = true
+                broadcast = true
+                bind(InetSocketAddress(DISCOVERY_UDP_PORT))
+            }
+            discoverySocket = socket
+            val t = Thread({
+                val buf = ByteArray(256)
+                while (running.get()) {
+                    try {
+                        val packet = DatagramPacket(buf, buf.size)
+                        socket.receive(packet)
+                        val msg = String(packet.data, packet.offset, packet.length, StandardCharsets.UTF_8).trim()
+                        if (msg.startsWith("YUEJIAN_DISCOVER")) {
+                            val reply = """{"app":"YueJian","event":"discover","port":$httpPort,"authRequired":${isPairingEnabled(context)}}"""
+                            val replyBytes = reply.toByteArray(StandardCharsets.UTF_8)
+                            val outPacket = DatagramPacket(replyBytes, replyBytes.size, packet.address, packet.port)
+                            socket.send(outPacket)
+                        }
+                    } catch (e: IOException) {
+                        if (running.get()) {
+                            Log.w(TAG, "UDP discovery receive error: ${e.message}")
+                        }
+                    }
+                }
+            }, "YueJian-UdpDiscover").apply {
+                isDaemon = true
+            }
+            discoveryThread = t
+            t.start()
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to bind UDP discovery responder on port $DISCOVERY_UDP_PORT: ${e.message}")
+        }
+    }
+
+    private fun broadcastOnlineAnnouncement(httpPort: Int) {
+        val t = Thread({
+            val delays = longArrayOf(0L, 600L, 1500L)
+            var sock: DatagramSocket? = null
+            try {
+                sock = DatagramSocket().apply { broadcast = true }
+                for (delayMs in delays) {
+                    if (!running.get()) break
+                    if (delayMs > 0L) {
+                        try {
+                            Thread.sleep(delayMs)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                    if (!running.get()) break
+                    val payload = """{"app":"YueJian","event":"online","port":$httpPort,"authRequired":${isPairingEnabled(context)}}"""
+                        .toByteArray(StandardCharsets.UTF_8)
+                    val targets = LinkedHashSet<InetAddress>()
+                    try {
+                        targets.add(InetAddress.getByName("255.255.255.255"))
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        val interfaces = NetworkInterface.getNetworkInterfaces()
+                        if (interfaces != null) {
+                            for (ni in Collections.list(interfaces)) {
+                                if (!ni.isUp || ni.isLoopback || ni.isVirtual) continue
+                                for (ia in ni.interfaceAddresses) {
+                                    val bcast = ia.broadcast
+                                    if (bcast is Inet4Address) {
+                                        targets.add(bcast)
+                                    }
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                    for (addr in targets) {
+                        try {
+                            val packet = DatagramPacket(payload, payload.size, addr, DISCOVERY_UDP_PORT)
+                            sock.send(packet)
+                        } catch (_: IOException) {
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "UDP online announce failed: ${e.message}")
+            } finally {
+                try {
+                    sock?.close()
+                } catch (_: Exception) {
+                }
+            }
+        }, "YueJian-UdpAnnounce").apply {
+            isDaemon = true
+        }
+        announceThread = t
+        t.start()
     }
 
     @Synchronized
     fun stop() {
         running.set(false)
         port = 0
+        try {
+            discoverySocket?.close()
+        } catch (_: Exception) {
+        }
+        discoverySocket = null
+        discoveryThread = null
+        announceThread = null
         try {
             serverSocket?.close()
         } catch (_: IOException) {
@@ -468,6 +655,8 @@ class WifiTransferServer(
                 return
             }
 
+            touchActivity()
+
             if (method == "POST" && !isSameOriginPost(headers, hostHeader!!)) {
                 drainSmallRequestBody(input, headers, socket)
                 sendJson(output, 403, "Forbidden", """{"ok":false,"error":"Cross-site request blocked"}""")
@@ -491,9 +680,9 @@ class WifiTransferServer(
                 isRead && (path == "/upload" || path == "/portal" || path == "/upload.html") -> servePortalHtml(output, isHead)
                 isRead && path == "/api/ping" -> {
                     val ver = try {
-                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.3.0"
+                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.3.1"
                     } catch (_: Exception) {
-                        "2.3.0"
+                        "2.3.1"
                     }
                     val authReq = isPairingEnabled(context)
                     sendJson(
@@ -885,6 +1074,7 @@ class WifiTransferServer(
                 }
             }
             output.flush()
+            touchActivity()
         } catch (e: IOException) {
             Log.w(TAG, "Error streaming book file: ${e.message}")
         }
@@ -1336,6 +1526,7 @@ class WifiTransferServer(
 
             val json = """{"ok":true,"fileName":"${jsonEscape(originalName)}","nativePath":"${jsonEscape(destFile.absolutePath)}","fileSize":$actualSize}"""
             sendJson(output, 200, "OK", json)
+            touchActivity()
         } catch (e: Exception) {
             Log.e(TAG, "Upload failed for $originalName", e)
             sendJson(output, 500, "Internal Server Error", """{"ok":false,"error":"${jsonEscape(e.message ?: "Upload failed")}"}""")

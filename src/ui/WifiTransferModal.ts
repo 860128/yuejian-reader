@@ -11,6 +11,7 @@ import {
   isIgnoringBatteryOptimizations,
   isNativeAndroid,
   openBatteryOptimizationSettings,
+  setLanAutoConfig,
   setLanPairingConfig,
   startWifiServer,
   stopWifiServer,
@@ -129,6 +130,8 @@ export class WifiTransferModal {
         ip: window.location.hostname || '127.0.0.1',
         port: Number(window.location.port) || 4173,
         uploadedCount: 0,
+        autoStartOnOpen: false,
+        idleTimeoutMinutes: 120,
       };
     }
 
@@ -139,6 +142,15 @@ export class WifiTransferModal {
       const c = (code || '').trim();
       return c.length === 6 ? `${c.slice(0, 3)} ${c.slice(3)}` : c;
     };
+
+    const currentIdle =
+      typeof info.idleTimeoutMinutes === 'number' ? info.idleTimeoutMinutes : 120;
+    const idleOptions: Array<{ value: number; label: string }> = [
+      { value: 20, label: '20 分钟' },
+      { value: 120, label: '2 小时' },
+      { value: 360, label: '6 小时上限' },
+      { value: 0, label: '不自动关' },
+    ];
 
     card.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -182,6 +194,38 @@ export class WifiTransferModal {
               <span id="yj-pair-code-text" style="font-family:monospace; font-size:20px; font-weight:800; letter-spacing:3px; color:var(--yj-primary);">${formatCode(info.pairingCode)}</span>
               <button id="yj-pair-regen" type="button" class="yj-small-btn" style="font-size:12px;">换一个</button>
             </div>
+          </div>
+          <div id="yj-lan-auto-box" style="background:var(--yj-hover); border:1px solid var(--yj-border); padding:10px 12px; border-radius:10px; display:flex; flex-direction:column; gap:10px;">
+            <div style="font-size:13px; font-weight:600;">⚡ 省心快捷设置</div>
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+              <div>
+                <div style="font-size:12px; font-weight:600;">打开阅见时自动开启电脑端</div>
+                <div style="font-size:11px; color:var(--yj-text-secondary); margin-top:2px;">打开 App 即就绪，配合电脑快捷入口一键直连</div>
+              </div>
+              <button id="yj-autostart-toggle" type="button" class="yj-small-btn" style="${
+                info.autoStartOnOpen ? 'background:var(--yj-primary); color:#fff; border:none;' : ''
+              }">${info.autoStartOnOpen ? '已开启' : '未开启'}</button>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:6px;">
+              <div style="font-size:12px; color:var(--yj-text-secondary);">闲置自动关闭（按需唤醒省电）</div>
+              <div id="yj-idle-pills" style="display:flex; flex-wrap:wrap; gap:6px;">
+                ${idleOptions
+                  .map(
+                    (opt) =>
+                      `<button type="button" class="yj-small-btn" data-idle="${opt.value}" style="font-size:12px; padding:4px 10px; ${
+                        currentIdle === opt.value
+                          ? 'background:var(--yj-primary); color:#fff; border-color:var(--yj-primary);'
+                          : ''
+                      }">${opt.label}</button>`
+                  )
+                  .join('')}
+              </div>
+            </div>
+            ${
+              isNativeAndroid()
+                ? `<div style="font-size:11px; color:var(--yj-text-secondary); line-height:1.5;">💡 下拉手机控制中心 → 编辑快捷开关，添加「阅见电脑端」磁贴，免开 App 一键启停。</div>`
+                : ''
+            }
           </div>
           ${
             isNativeAndroid() && !ignoringBattery
@@ -270,6 +314,39 @@ export class WifiTransferModal {
     card.querySelector('#yj-pair-regen')?.addEventListener('click', async () => {
       const updated = await setLanPairingConfig({ enabled: true, regenerate: true });
       syncPairingUi(updated);
+    });
+
+    const syncAutoUi = (next: WifiServerInfo) => {
+      info = next;
+      const autoOn = Boolean(next.autoStartOnOpen);
+      const autoBtn = card.querySelector<HTMLButtonElement>('#yj-autostart-toggle');
+      if (autoBtn) {
+        autoBtn.textContent = autoOn ? '已开启' : '未开启';
+        autoBtn.style.background = autoOn ? 'var(--yj-primary)' : '';
+        autoBtn.style.color = autoOn ? '#fff' : '';
+        autoBtn.style.border = autoOn ? 'none' : '';
+      }
+      const nextIdle = typeof next.idleTimeoutMinutes === 'number' ? next.idleTimeoutMinutes : 120;
+      card.querySelectorAll<HTMLButtonElement>('#yj-idle-pills [data-idle]').forEach((btn) => {
+        const val = Number(btn.dataset.idle);
+        const active = val === nextIdle;
+        btn.style.background = active ? 'var(--yj-primary)' : '';
+        btn.style.color = active ? '#fff' : '';
+        btn.style.borderColor = active ? 'var(--yj-primary)' : '';
+      });
+    };
+
+    card.querySelector('#yj-autostart-toggle')?.addEventListener('click', async () => {
+      const nextAuto = !info.autoStartOnOpen;
+      const updated = await setLanAutoConfig({ autoStartOnOpen: nextAuto });
+      syncAutoUi(updated);
+    });
+    card.querySelectorAll<HTMLButtonElement>('#yj-idle-pills [data-idle]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const idleVal = Number(btn.dataset.idle);
+        const updated = await setLanAutoConfig({ idleTimeoutMinutes: idleVal });
+        syncAutoUi(updated);
+      });
     });
     card.querySelector('#yj-battery-opt-btn')?.addEventListener('click', async () => {
       await openBatteryOptimizationSettings();
