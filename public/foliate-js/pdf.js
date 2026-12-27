@@ -114,21 +114,33 @@ const makeTOCItem = item => ({
 
 export const makePDF = async file => {
     const transport = new pdfjsLib.PDFDataRangeTransport(file.size, [])
+    let rangeError = null
+    let loadingTask = null
     transport.requestDataRange = (begin, end) => {
         file.slice(begin, end).arrayBuffer().then(chunk => {
             transport.onDataRange(begin, chunk)
         }).catch(err => {
             console.warn('PDF range read failed:', err)
+            if (!rangeError) rangeError = err
+            if (loadingTask) {
+                void loadingTask.destroy().catch(() => {})
+            }
         })
     }
-    const pdf = await pdfjsLib.getDocument({
+    loadingTask = pdfjsLib.getDocument({
         range: transport,
         rangeChunkSize: 262144,
         length: file.size,
         cMapUrl: pdfjsPath('cmaps/'),
         standardFontDataUrl: pdfjsPath('standard_fonts/'),
         isEvalSupported: false,
-    }).promise
+    })
+    let pdf
+    try {
+        pdf = await loadingTask.promise
+    } catch (err) {
+        throw rangeError || err
+    }
 
     const book = { rendition: { layout: 'pre-paginated' } }
 

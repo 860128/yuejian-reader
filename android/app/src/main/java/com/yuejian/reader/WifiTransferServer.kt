@@ -680,9 +680,9 @@ class WifiTransferServer(
                 isRead && (path == "/upload" || path == "/portal" || path == "/upload.html") -> servePortalHtml(output, isHead)
                 isRead && path == "/api/ping" -> {
                     val ver = try {
-                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.3.3"
+                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.3.4"
                     } catch (_: Exception) {
-                        "2.3.3"
+                        "2.3.4"
                     }
                     val authReq = isPairingEnabled(context)
                     sendJson(

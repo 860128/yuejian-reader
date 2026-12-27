@@ -183,6 +183,7 @@ export class ReaderView {
   private scrolledArmResetTimer: ReturnType<typeof setTimeout> | null = null;
   private scrolledToastEl: HTMLDivElement | null = null;
   private scrolledToastTimer: ReturnType<typeof setTimeout> | null = null;
+  private loadingSlowTimer: ReturnType<typeof setTimeout> | null = null;
   private lastRelocatedSectionIndex: number | null = null;
 
   constructor(
@@ -3375,11 +3376,22 @@ export class ReaderView {
         <div class="yj-rl-fill" id="yj-rl-fill"></div>
       </div>
       <div class="yj-rl-sub" id="yj-rl-sub">${escapeHtml(subText)}</div>
+      <div id="yj-rl-slow-hint" style="display:none;margin-top:4px;padding:7px 12px;border-radius:10px;background:rgba(245,158,11,0.12);color:#d97706;font-size:12px;line-height:1.5;max-width:320px;text-align:center;"></div>
       <button type="button" id="yj-rl-cancel" class="yj-small-btn" style="margin-top:6px;">← 返回书架</button>
     `;
     el.querySelector('#yj-rl-cancel')?.addEventListener('click', () => this.close());
     this.stageEl.appendChild(el);
     this.loadingOverlayEl = el;
+    if (!isNativeAndroid() && isLanClientActive()) {
+      this.loadingSlowTimer = setTimeout(() => {
+        if (this.isClosed || this.loadingOverlayEl !== el) return;
+        const hintEl = el.querySelector<HTMLElement>('#yj-rl-slow-hint');
+        if (hintEl) {
+          hintEl.textContent = '手机响应较慢，可能已息屏休眠，唤醒手机后会自动继续…';
+          hintEl.style.display = 'block';
+        }
+      }, 5000);
+    }
   }
 
   private setLoadingState(statusText: string, subText: string, percent: number | null): void {
@@ -3416,6 +3428,10 @@ export class ReaderView {
   }
 
   private hideLoadingOverlay(): void {
+    if (this.loadingSlowTimer) {
+      clearTimeout(this.loadingSlowTimer);
+      this.loadingSlowTimer = null;
+    }
     if (this.loadingOverlayEl) {
       this.loadingOverlayEl.remove();
       this.loadingOverlayEl = null;
