@@ -184,6 +184,9 @@ export class ReaderView {
   private scrolledToastEl: HTMLDivElement | null = null;
   private scrolledToastTimer: ReturnType<typeof setTimeout> | null = null;
   private loadingSlowTimer: ReturnType<typeof setTimeout> | null = null;
+  private notesSheetFilter: BookNotesFilter = 'all';
+  private notesSheetScrollTop = 0;
+  private lastClickedNoteId: string | null = null;
   private lastRelocatedSectionIndex: number | null = null;
 
   constructor(
@@ -322,6 +325,7 @@ export class ReaderView {
       this.qidian.reconnectView();
       this.manga.setView(this.engine.view);
       this.manga.setFixedLayout(this.engine.isFixedLayout());
+      this.syncBottomHudButtons();
       if (this.book.isMangaMode) {
         this.manga.setConfig({
           isMangaMode: true,
@@ -475,10 +479,25 @@ export class ReaderView {
         <button id="yj-rd-next-sec" class="yj-small-btn">下一章</button>
       </div>
       <div class="yj-hud-actions">
-        <button id="yj-rd-toc" class="yj-hud-btn"><span>📑</span><span>目录·笔记</span></button>
-        <button id="yj-rd-manga" class="yj-hud-btn ${this.book.isMangaMode ? 'active' : ''}"><span>🖼️</span><span>漫画·版式</span></button>
-        <button id="yj-rd-theme-toggle" class="yj-hud-btn"><span>${this.settings.theme === 'dark' ? '☀️' : '🌙'}</span><span>${this.settings.theme === 'dark' ? '日间' : '夜间'}</span></button>
-        <button id="yj-rd-settings" class="yj-hud-btn"><span>Aa</span><span>排版设置</span></button>
+        <button id="yj-rd-toc" class="yj-hud-btn" aria-label="目录">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
+          <span>目录</span>
+        </button>
+        <button id="yj-rd-notes" class="yj-hud-btn" aria-label="笔记">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+          <span>笔记</span>
+        </button>
+        <button id="yj-rd-manga" class="yj-hud-btn ${this.book.isMangaMode ? 'active' : ''}" style="display:${this.shouldShowMangaButton() ? '' : 'none'};" aria-label="漫画版式">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+          <span>漫画版式</span>
+        </button>
+        <button id="yj-rd-theme-toggle" class="yj-hud-btn" aria-label="切换日间或夜间">
+          ${this.getThemeToggleInnerHtml()}
+        </button>
+        <button id="yj-rd-settings" class="yj-hud-btn" aria-label="排版设置">
+          <span style="font-size:18px;font-weight:500;line-height:20px;height:20px;">A</span>
+          <span>排版</span>
+        </button>
       </div>
     `;
 
@@ -585,7 +604,8 @@ export class ReaderView {
       }
     });
 
-    this.bottomHudEl.querySelector('#yj-rd-toc')?.addEventListener('click', () => this.openTocNotesSheet('toc'));
+    this.bottomHudEl.querySelector('#yj-rd-toc')?.addEventListener('click', () => this.openTocSheet());
+    this.bottomHudEl.querySelector('#yj-rd-notes')?.addEventListener('click', () => this.openNotesSheet());
     this.bottomHudEl.querySelector('#yj-rd-manga')?.addEventListener('click', () => this.openMangaSheet());
     this.bottomHudEl.querySelector('#yj-rd-settings')?.addEventListener('click', () => this.openSettingsSheet());
     this.bottomHudEl.querySelector('#yj-rd-theme-toggle')?.addEventListener('click', async () => {
@@ -594,11 +614,37 @@ export class ReaderView {
       if (this.settings.theme === 'dark') {
         void recordAchievementAction('darkModeUsed');
       }
-      const btn = this.bottomHudEl.querySelector('#yj-rd-theme-toggle');
-      if (btn) {
-        btn.innerHTML = `<span>${this.settings.theme === 'dark' ? '☀️' : '🌙'}</span><span>${this.settings.theme === 'dark' ? '日间' : '夜间'}</span>`;
-      }
+      this.syncBottomHudButtons();
     });
+  }
+
+  private getThemeToggleInnerHtml(): string {
+    if (this.settings.theme === 'dark') {
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="4"/><line x1="12" y1="20" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/><line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="4" y2="12"/><line x1="20" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="6.34" y2="17.66"/><line x1="17.66" y1="6.34" x2="19.07" y2="4.93"/></svg><span>日间</span>`;
+    }
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><span>夜间</span>`;
+  }
+
+  private shouldShowMangaButton(): boolean {
+    return Boolean(
+      this.mangaScroll ||
+        this.book.isMangaMode ||
+        this.book.format === 'pdf' ||
+        this.book.format === 'cbz' ||
+        this.engine.isFixedLayout()
+    );
+  }
+
+  private syncBottomHudButtons(): void {
+    const mangaBtn = this.bottomHudEl?.querySelector<HTMLElement>('#yj-rd-manga');
+    if (mangaBtn) {
+      mangaBtn.style.display = this.shouldShowMangaButton() ? '' : 'none';
+      mangaBtn.classList.toggle('active', Boolean(this.book.isMangaMode));
+    }
+    const themeBtn = this.bottomHudEl?.querySelector<HTMLElement>('#yj-rd-theme-toggle');
+    if (themeBtn) {
+      themeBtn.innerHTML = this.getThemeToggleInnerHtml();
+    }
   }
 
   private applyAppThemeToShell(): void {
@@ -2479,7 +2525,7 @@ export class ReaderView {
     return null;
   }
 
-  private openTocNotesSheet(activeTab: 'toc' | 'notes'): void {
+  private openTocSheet(): void {
     this.closeSheet();
     const backdrop = document.createElement('div');
     backdrop.className = 'yj-sheet-backdrop';
@@ -2487,206 +2533,256 @@ export class ReaderView {
 
     const panel = document.createElement('div');
     panel.className = 'yj-sheet-panel';
-    let notesFilter: BookNotesFilter = 'all';
+    const toc = this.engine.getToc();
+    panel.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <div style="font-weight:700; font-size:16px;">目录 (${toc.length})</div>
+        <button id="yj-sheet-close" class="yj-small-btn">关闭</button>
+      </div>
+      <div class="yj-sheet-body" id="yj-toc-body"></div>
+    `;
 
-    const render = (tab: 'toc' | 'notes') => {
-      const toc = this.engine.getToc();
-      panel.innerHTML = `
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <div style="display:flex; gap:8px;">
-            <button id="yj-tab-toc" class="yj-shelf-tab ${tab === 'toc' ? 'active' : ''}">目录 (${toc.length})</button>
-            <button id="yj-tab-notes" class="yj-shelf-tab ${tab === 'notes' ? 'active' : ''}">本书笔记 (${this.annotations.length})</button>
-          </div>
-          <button id="yj-sheet-close" class="yj-small-btn">关闭</button>
-        </div>
-        <div class="yj-sheet-body" id="yj-toc-body"></div>
-      `;
+    const body = panel.querySelector('#yj-toc-body')!;
+    const activeTocItem = this.findActiveTocItem(toc);
+    const progressInput = this.buildProgressInput(this.currentRelocate);
+    const progressFullText = formatProgressDisplay(progressInput).fullText;
+    const sectionMetrics = this.engine.getSectionSizeMetrics();
 
-      const body = panel.querySelector('#yj-toc-body')!;
-      if (tab === 'toc') {
-        const activeTocItem = this.findActiveTocItem(toc);
-        const progressInput = this.buildProgressInput(this.currentRelocate);
-        const progressFullText = formatProgressDisplay(progressInput).fullText;
-        const sectionMetrics = this.engine.getSectionSizeMetrics();
+    const renderTocItems = (items: TocItem[], depth = 0) => {
+      for (const item of items) {
+        const isActive = activeTocItem !== null && item === activeTocItem;
+        const row = document.createElement('div');
+        row.className = `yj-toc-row${isActive ? ' active' : ''}`;
+        row.style.paddingLeft = `${10 + depth * 16}px`;
 
-        const renderTocItems = (items: TocItem[], depth = 0) => {
-          for (const item of items) {
-            const isActive = activeTocItem !== null && item === activeTocItem;
-            const row = document.createElement('div');
-            row.className = `yj-toc-row${isActive ? ' active' : ''}`;
-            row.style.paddingLeft = `${10 + depth * 16}px`;
+        const headEl = document.createElement('div');
+        headEl.className = 'yj-toc-row-head';
 
-            const headEl = document.createElement('div');
-            headEl.className = 'yj-toc-row-head';
+        const titleEl = document.createElement('div');
+        titleEl.className = 'yj-toc-row-title';
+        titleEl.textContent = item.label || '章节';
+        headEl.appendChild(titleEl);
 
-            const titleEl = document.createElement('div');
-            titleEl.className = 'yj-toc-row-title';
-            titleEl.textContent = item.label || '章节';
-            headEl.appendChild(titleEl);
-
-            const sectionIndex = this.engine.resolveTocSectionIndex(item);
-            const pageNumber = computeTocPageNumber({
-              sectionIndex,
-              sectionTotal: progressInput.sectionTotal,
-              isPageBased: progressInput.isPageBased,
-              locationTotal: progressInput.locationTotal,
-              sectionPrefixSize: sectionIndex !== null ? sectionMetrics.prefixSizes[sectionIndex] : undefined,
-              totalSize: sectionMetrics.totalSize,
-              sectionFraction: sectionIndex !== null ? sectionMetrics.sectionFractions[sectionIndex] : undefined,
-            });
-            if (pageNumber !== null) {
-              const pageEl = document.createElement('span');
-              pageEl.className = 'yj-toc-row-page';
-              pageEl.textContent = String(pageNumber);
-              headEl.appendChild(pageEl);
-            }
-
-            row.appendChild(headEl);
-
-            if (isActive) {
-              const curEl = document.createElement('div');
-              curEl.className = 'yj-toc-row-current';
-              curEl.textContent = `→ 当前读到 ${progressFullText}`;
-              row.appendChild(curEl);
-            }
-
-            row.onclick = () => {
-              this.milestoneTracker?.markNonSequentialJump();
-              if (this.mangaScroll) {
-                const idx = this.engine.resolveTocHrefToSectionIndex(item);
-                this.mangaScroll.goTo(Math.max(0, idx));
-              } else {
-                void this.engine.goToTocItem(item);
-              }
-              this.closeSheet();
-              this.toggleHud(false);
-            };
-            body.appendChild(row);
-            if (item.subitems?.length) renderTocItems(item.subitems, depth + 1);
-          }
-        };
-        if (toc.length === 0) {
-          body.innerHTML = `<div style="text-align:center; padding:24px; color:var(--yj-text-secondary);">本书暂无内嵌目录</div>`;
-        } else {
-          renderTocItems(toc);
-          const targetRow = body.querySelector<HTMLElement>('.yj-toc-row.active');
-          if (targetRow) {
-            requestAnimationFrame(() => {
-              targetRow.scrollIntoView({ block: 'center', behavior: 'auto' });
-            });
-          }
+        const sectionIndex = this.engine.resolveTocSectionIndex(item);
+        const pageNumber = computeTocPageNumber({
+          sectionIndex,
+          sectionTotal: progressInput.sectionTotal,
+          isPageBased: progressInput.isPageBased,
+          locationTotal: progressInput.locationTotal,
+          sectionPrefixSize: sectionIndex !== null ? sectionMetrics.prefixSizes[sectionIndex] : undefined,
+          totalSize: sectionMetrics.totalSize,
+          sectionFraction: sectionIndex !== null ? sectionMetrics.sectionFractions[sectionIndex] : undefined,
+        });
+        if (pageNumber !== null) {
+          const pageEl = document.createElement('span');
+          pageEl.className = 'yj-toc-row-page';
+          pageEl.textContent = String(pageNumber);
+          headEl.appendChild(pageEl);
         }
-      } else {
-        const { entries, allCount, thoughtCount, highlightCount } = buildBookNoteEntries(
-          this.annotations,
-          notesFilter
-        );
-        if (allCount === 0) {
-          body.innerHTML = `<div style="text-align:center; padding:24px; color:var(--yj-text-secondary);">本书暂无划线与想法</div>`;
-        } else {
-          const filterBar = document.createElement('div');
-          filterBar.className = 'yj-notes-filter-bar';
-          const filters: Array<{ id: BookNotesFilter; label: string }> = [
-            { id: 'all', label: `全部 (${allCount})` },
-            { id: 'thoughts', label: `想法 (${thoughtCount})` },
-            { id: 'highlights', label: `纯划线 (${highlightCount})` },
-          ];
-          for (const f of filters) {
-            const chip = document.createElement('button');
-            chip.type = 'button';
-            chip.className = `yj-notes-filter-chip${notesFilter === f.id ? ' active' : ''}`;
-            chip.textContent = f.label;
-            chip.addEventListener('click', () => {
-              notesFilter = f.id;
-              render('notes');
-            });
-            filterBar.appendChild(chip);
-          }
-          body.appendChild(filterBar);
 
-          if (entries.length === 0) {
-            const emptyEl = document.createElement('div');
-            emptyEl.style.cssText = 'text-align:center; padding:24px; color:var(--yj-text-secondary);';
-            emptyEl.textContent = '暂无符合条件的记录';
-            body.appendChild(emptyEl);
+        row.appendChild(headEl);
+
+        if (isActive) {
+          const curEl = document.createElement('div');
+          curEl.className = 'yj-toc-row-current';
+          curEl.textContent = `→ 当前读到 ${progressFullText}`;
+          row.appendChild(curEl);
+        }
+
+        row.onclick = () => {
+          this.milestoneTracker?.markNonSequentialJump();
+          if (this.mangaScroll) {
+            const idx = this.engine.resolveTocHrefToSectionIndex(item);
+            this.mangaScroll.goTo(Math.max(0, idx));
           } else {
-            const bulbSvg = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.74V16a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1.26A7 7 0 0 0 12 2z"/></svg>`;
-            for (const entry of entries) {
-              const ann = entry.annotation;
-              const itemEl = document.createElement('div');
-              itemEl.className = `yj-note-card ${entry.kind === 'thought' ? 'is-thought' : 'is-highlight'}`;
-              const dateText = new Date(
-                entry.kind === 'thought' ? ann.updatedAt || ann.createdAt : ann.createdAt
-              ).toLocaleDateString();
-              const chapterMeta = `${escapeHtml(ann.chapterTitle || '章节')} · ${dateText}`;
-
-              if (entry.kind === 'thought') {
-                const multi = ann.thoughts.length > 1;
-                const thoughtsHtml = ann.thoughts
-                  .map(
-                    (t, idx) =>
-                      `<div class="yj-note-thought-text">${multi ? `<span class="yj-note-thought-idx">#${idx + 1}</span>` : ''}${escapeHtml(t.content)}</div>`
-                  )
-                  .join('');
-                itemEl.innerHTML = `
-                  <div class="yj-note-badge thought">${bulbSvg}</div>
-                  <div class="yj-note-card-main">
-                    <div class="yj-note-thought-list">${thoughtsHtml}</div>
-                    <div class="yj-note-quote-ref">“${escapeHtml(ann.selectedText)}”</div>
-                    <div class="yj-note-card-meta">
-                      <span>${chapterMeta}</span>
-                      <button type="button" class="yj-note-action-btn">追评 / 编辑</button>
-                    </div>
-                  </div>
-                `;
-              } else {
-                const dotColor =
-                  ann.color && ann.color !== 'none'
-                    ? HIGHLIGHT_HEX[ann.color]
-                    : 'var(--yj-text-secondary)';
-                itemEl.innerHTML = `
-                  <div class="yj-note-badge highlight" style="color:${dotColor}; border-color:${dotColor}33; background:${dotColor}14;">A</div>
-                  <div class="yj-note-card-main">
-                    <div class="yj-note-highlight-text">${escapeHtml(ann.selectedText)}</div>
-                    <div class="yj-note-card-meta">
-                      <span>${chapterMeta}</span>
-                      <button type="button" class="yj-note-action-btn">写想法</button>
-                    </div>
-                  </div>
-                `;
-              }
-
-              itemEl.querySelector('.yj-note-action-btn')?.addEventListener('click', (e) => {
-                e.stopPropagation();
-                this.openCommentDrawer(ann);
-              });
-
-              itemEl.onclick = async () => {
-                this.closeSheet();
-                this.milestoneTracker?.markNonSequentialJump();
-                if (ann.cfi) {
-                  const ok = await this.engine.goTo(ann.cfi);
-                  if (!ok) await this.engine.goTo(ann.sectionIndex);
-                } else {
-                  await this.engine.goTo(ann.sectionIndex);
-                }
-              };
-              body.appendChild(itemEl);
-            }
+            void this.engine.goToTocItem(item);
           }
-        }
+          this.closeSheet();
+          this.toggleHud(false);
+        };
+        body.appendChild(row);
+        if (item.subitems?.length) renderTocItems(item.subitems, depth + 1);
       }
-
-      panel.querySelector('#yj-tab-toc')?.addEventListener('click', () => render('toc'));
-      panel.querySelector('#yj-tab-notes')?.addEventListener('click', () => render('notes'));
-      panel.querySelector('#yj-sheet-close')?.addEventListener('click', () => this.closeSheet());
     };
 
+    if (toc.length === 0) {
+      body.innerHTML = `<div style="text-align:center; padding:24px; color:var(--yj-text-secondary);">本书暂无内嵌目录</div>`;
+    } else {
+      renderTocItems(toc);
+      const targetRow = body.querySelector<HTMLElement>('.yj-toc-row.active');
+      if (targetRow) {
+        requestAnimationFrame(() => {
+          targetRow.scrollIntoView({ block: 'center', behavior: 'auto' });
+        });
+      }
+    }
+
+    panel.querySelector('#yj-sheet-close')?.addEventListener('click', () => this.closeSheet());
     backdrop.appendChild(panel);
     backdrop.addEventListener('click', (e) => {
       if (e.target === backdrop) this.closeSheet();
     });
-    render(activeTab);
+    document.body.appendChild(backdrop);
+  }
+
+  private openNotesSheet(): void {
+    this.closeSheet();
+    const backdrop = document.createElement('div');
+    backdrop.className = 'yj-sheet-backdrop';
+    this.sheetBackdropEl = backdrop;
+
+    const panel = document.createElement('div');
+    panel.className = 'yj-sheet-panel';
+
+    const render = (restoreScroll: boolean) => {
+      panel.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <div style="font-weight:700; font-size:16px;">本书笔记 (${this.annotations.length})</div>
+          <button id="yj-sheet-close" class="yj-small-btn">关闭</button>
+        </div>
+        <div class="yj-sheet-body" id="yj-notes-body"></div>
+      `;
+
+      const body = panel.querySelector<HTMLElement>('#yj-notes-body')!;
+      const { entries, allCount, thoughtCount, highlightCount } = buildBookNoteEntries(
+        this.annotations,
+        this.notesSheetFilter
+      );
+      if (allCount === 0) {
+        body.innerHTML = `<div style="text-align:center; padding:24px; color:var(--yj-text-secondary);">本书暂无划线与想法</div>`;
+      } else {
+        const filterBar = document.createElement('div');
+        filterBar.className = 'yj-notes-filter-bar';
+        const filters: Array<{ id: BookNotesFilter; label: string }> = [
+          { id: 'all', label: `全部 (${allCount})` },
+          { id: 'thoughts', label: `想法 (${thoughtCount})` },
+          { id: 'highlights', label: `纯划线 (${highlightCount})` },
+        ];
+        for (const f of filters) {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = `yj-notes-filter-chip${this.notesSheetFilter === f.id ? ' active' : ''}`;
+          chip.textContent = f.label;
+          chip.addEventListener('click', () => {
+            this.notesSheetFilter = f.id;
+            this.notesSheetScrollTop = 0;
+            render(false);
+          });
+          filterBar.appendChild(chip);
+        }
+        body.appendChild(filterBar);
+
+        if (entries.length === 0) {
+          const emptyEl = document.createElement('div');
+          emptyEl.style.cssText = 'text-align:center; padding:24px; color:var(--yj-text-secondary);';
+          emptyEl.textContent = '暂无符合条件的记录';
+          body.appendChild(emptyEl);
+        } else {
+          const bulbSvg = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.74V16a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1.26A7 7 0 0 0 12 2z"/></svg>`;
+          for (const entry of entries) {
+            const ann = entry.annotation;
+            const isLast = this.lastClickedNoteId !== null && ann.id === this.lastClickedNoteId;
+            const itemEl = document.createElement('div');
+            itemEl.className = `yj-note-card ${entry.kind === 'thought' ? 'is-thought' : 'is-highlight'}${isLast ? ' is-last-visited' : ''}`;
+            const dateText = new Date(
+              entry.kind === 'thought' ? ann.updatedAt || ann.createdAt : ann.createdAt
+            ).toLocaleDateString();
+            const lastTagHtml = isLast ? `<span class="yj-note-last-tag">上次看到</span>` : '';
+            const chapterMeta = `${escapeHtml(ann.chapterTitle || '章节')} · ${dateText}${lastTagHtml}`;
+
+            if (entry.kind === 'thought') {
+              const multi = ann.thoughts.length > 1;
+              const thoughtsHtml = ann.thoughts
+                .map(
+                  (t, idx) =>
+                    `<div class="yj-note-thought-text">${multi ? `<span class="yj-note-thought-idx">#${idx + 1}</span>` : ''}${escapeHtml(t.content)}</div>`
+                )
+                .join('');
+              itemEl.innerHTML = `
+                <div class="yj-note-badge thought">${bulbSvg}</div>
+                <div class="yj-note-card-main">
+                  <div class="yj-note-thought-list">${thoughtsHtml}</div>
+                  <div class="yj-note-quote-ref">“${escapeHtml(ann.selectedText)}”</div>
+                  <div class="yj-note-card-meta">
+                    <span>${chapterMeta}</span>
+                    <button type="button" class="yj-note-action-btn">追评 / 编辑</button>
+                  </div>
+                </div>
+              `;
+            } else {
+              const dotColor =
+                ann.color && ann.color !== 'none'
+                  ? HIGHLIGHT_HEX[ann.color]
+                  : 'var(--yj-text-secondary)';
+              itemEl.innerHTML = `
+                <div class="yj-note-badge highlight" style="color:${dotColor}; border-color:${dotColor}33; background:${dotColor}14;">A</div>
+                <div class="yj-note-card-main">
+                  <div class="yj-note-highlight-text">${escapeHtml(ann.selectedText)}</div>
+                  <div class="yj-note-card-meta">
+                    <span>${chapterMeta}</span>
+                    <button type="button" class="yj-note-action-btn">写想法</button>
+                  </div>
+                </div>
+              `;
+            }
+
+            itemEl.querySelector('.yj-note-action-btn')?.addEventListener('click', (e) => {
+              e.stopPropagation();
+              this.notesSheetScrollTop = body.scrollTop;
+              this.lastClickedNoteId = ann.id;
+              this.openCommentDrawer(ann);
+            });
+
+            itemEl.onclick = async () => {
+              this.notesSheetScrollTop = body.scrollTop;
+              this.lastClickedNoteId = ann.id;
+              this.closeSheet();
+              this.milestoneTracker?.markNonSequentialJump();
+              if (ann.cfi) {
+                const ok = await this.engine.goTo(ann.cfi);
+                if (!ok) await this.engine.goTo(ann.sectionIndex);
+              } else {
+                await this.engine.goTo(ann.sectionIndex);
+              }
+            };
+            body.appendChild(itemEl);
+          }
+        }
+      }
+
+      body.addEventListener(
+        'scroll',
+        () => {
+          this.notesSheetScrollTop = body.scrollTop;
+        },
+        { passive: true }
+      );
+
+      if (restoreScroll && this.notesSheetScrollTop > 0) {
+        const targetScroll = this.notesSheetScrollTop;
+        requestAnimationFrame(() => {
+          body.scrollTop = targetScroll;
+          requestAnimationFrame(() => {
+            body.scrollTop = targetScroll;
+          });
+        });
+      }
+
+      panel.querySelector('#yj-sheet-close')?.addEventListener('click', () => {
+        this.notesSheetScrollTop = body.scrollTop;
+        this.closeSheet();
+      });
+    };
+
+    backdrop.appendChild(panel);
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) {
+        const body = panel.querySelector<HTMLElement>('#yj-notes-body');
+        if (body) this.notesSheetScrollTop = body.scrollTop;
+        this.closeSheet();
+      }
+    });
+    render(true);
     document.body.appendChild(backdrop);
   }
 
@@ -2808,6 +2904,7 @@ export class ReaderView {
         }
         this.manga.isMangaMode = checked;
         await saveBook(this.book);
+        this.syncBottomHudButtons();
         this.updateFixedPageFab();
         render();
       });
@@ -2961,16 +3058,23 @@ export class ReaderView {
             <span>显示起点式「本章说」段尾气泡</span>
             <input id="yj-s-badges" type="checkbox" ${this.settings.showQidianBadges ? 'checked' : ''} style="width:20px;height:20px;accent-color:var(--yj-primary);" />
           </label>
+          ${
+            !this.shouldShowMangaButton()
+              ? `<button id="yj-open-manga-from-settings" type="button" class="yj-small-btn" style="width:100%; padding:10px; text-align:center; color:var(--yj-text-secondary);">切换到漫画 / 固定版式模式 →</button>`
+              : ''
+          }
         </div>
       `;
 
       panel.querySelector('#yj-sheet-close')?.addEventListener('click', () => this.closeSheet());
+      panel.querySelector('#yj-open-manga-from-settings')?.addEventListener('click', () => this.openMangaSheet());
 
       panel.querySelectorAll('.yj-theme-chip').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const prevTheme = this.settings.theme;
           this.settings.theme = (btn as HTMLElement).dataset.theme as ReaderSettings['theme'];
           await this.applyAndPersistSettings();
+          this.syncBottomHudButtons();
           if (this.settings.theme === 'dark' && prevTheme !== 'dark') {
             void recordAchievementAction('darkModeUsed');
           }

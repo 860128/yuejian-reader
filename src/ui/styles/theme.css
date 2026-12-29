@@ -671,16 +671,19 @@ body.yj-has-lan-bar .yj-bookshelf-container {
 }
 
 .yj-hud-actions {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  gap: 4px;
 }
 
 .yj-hud-btn {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   padding: 6px 4px;
   background: transparent;
   border: none;
@@ -688,6 +691,11 @@ body.yj-has-lan-bar .yj-bookshelf-container {
   font-size: 11px;
   cursor: pointer;
   border-radius: 8px;
+}
+.yj-hud-btn svg {
+  width: 20px;
+  height: 20px;
+  display: block;
 }
 .yj-hud-btn.active {
   color: var(--yj-primary);
@@ -909,6 +917,20 @@ body.yj-has-lan-bar .yj-bookshelf-container {
 }
 .yj-note-card:active {
   background: var(--yj-hover);
+}
+.yj-note-card.is-last-visited {
+  border-color: var(--yj-primary);
+  background: var(--yj-badge-bg, rgba(27, 136, 238, 0.08));
+}
+.yj-note-last-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--yj-primary);
+  background: rgba(27, 136, 238, 0.14);
 }
 .yj-note-badge {
   width: 24px;
