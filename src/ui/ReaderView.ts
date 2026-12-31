@@ -139,6 +139,11 @@ export class ReaderView {
   private lastStageTapAt = 0;
   private spreadModal: MangaSpreadModal | null = null;
   private sheetBackdropEl: HTMLDivElement | null = null;
+  private pcTocSidebarEl: HTMLElement | null = null;
+  private pcTocToggleEl: HTMLButtonElement | null = null;
+  private pcTocOpen = false;
+  private pcTocRows: Array<{ item: TocItem; rowEl: HTMLDivElement }> = [];
+  private lastPcTocActiveItem: TocItem | null = null;
   private searchStepperEl: HTMLDivElement | null = null;
   private activeSearchQuery = '';
   private activeSearchMatches: BookSearchHit[] = [];
@@ -466,6 +471,33 @@ export class ReaderView {
     this.statusStripEl.innerHTML = `<span id="yj-st-chapter">${escapeHtml(this.book.title)}</span><span id="yj-st-pct">0%</span>`;
     this.stageEl.appendChild(this.statusStripEl);
 
+    if (!isNativeAndroid()) {
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = 'yj-pc-toc-toggle';
+      toggleBtn.setAttribute('aria-label', '展开或收起目录');
+      toggleBtn.title = '目录 (快捷键 T)';
+      toggleBtn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg><span>目录</span>`;
+      toggleBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.togglePcTocSidebar();
+      });
+      this.stageEl.appendChild(toggleBtn);
+      this.pcTocToggleEl = toggleBtn;
+
+      const stChapterEl = this.statusStripEl.querySelector<HTMLElement>('#yj-st-chapter');
+      if (stChapterEl) {
+        stChapterEl.classList.add('yj-st-chapter-pc');
+        stChapterEl.title = '点击展开/收起目录 (快捷键 T)';
+        stChapterEl.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (this.isPcTocSidebarMode()) {
+            this.togglePcTocSidebar();
+          }
+        });
+      }
+    }
+
     this.bottomHudEl = document.createElement('div');
     this.bottomHudEl.className = 'yj-hud-bottom hidden';
     this.bottomHudEl.innerHTML = `
@@ -519,7 +551,7 @@ export class ReaderView {
       const target = e.target as Element | null;
       if (
         target &&
-        (target.closest('.yj-zoom-bar, .yj-page-comment-fab, .yj-spread-fab, .yj-search-stepper, .yj-manga-scroll-host, .yj-reader-status-strip, button, input, a'))
+        (target.closest('.yj-zoom-bar, .yj-page-comment-fab, .yj-spread-fab, .yj-search-stepper, .yj-manga-scroll-host, .yj-reader-status-strip, .yj-toc-sidebar, .yj-pc-toc-toggle, button, input, a'))
       ) {
         stageTapStart = null;
         return;
@@ -604,7 +636,13 @@ export class ReaderView {
       }
     });
 
-    this.bottomHudEl.querySelector('#yj-rd-toc')?.addEventListener('click', () => this.openTocSheet());
+    this.bottomHudEl.querySelector('#yj-rd-toc')?.addEventListener('click', () => {
+      if (this.isPcTocSidebarMode()) {
+        this.togglePcTocSidebar();
+      } else {
+        this.openTocSheet();
+      }
+    });
     this.bottomHudEl.querySelector('#yj-rd-notes')?.addEventListener('click', () => this.openNotesSheet());
     this.bottomHudEl.querySelector('#yj-rd-manga')?.addEventListener('click', () => this.openMangaSheet());
     this.bottomHudEl.querySelector('#yj-rd-settings')?.addEventListener('click', () => this.openSettingsSheet());
@@ -645,6 +683,10 @@ export class ReaderView {
     if (themeBtn) {
       themeBtn.innerHTML = this.getThemeToggleInnerHtml();
     }
+    const tocBtn = this.bottomHudEl?.querySelector<HTMLElement>('#yj-rd-toc');
+    if (tocBtn) {
+      tocBtn.classList.toggle('active', this.pcTocOpen && this.isPcTocSidebarMode());
+    }
   }
 
   private applyAppThemeToShell(): void {
@@ -663,6 +705,7 @@ export class ReaderView {
     const isBleed = Boolean(this.book.isMangaMode && this.book.mangaBleed);
     this.shellEl.style.background = isBleed ? '#0d0d0f' : bgMap[this.settings.theme];
     this.shellEl.style.color = isBleed ? '#e4e4e7' : fgMap[this.settings.theme];
+    this.shellEl.dataset.readerTheme = isBleed ? 'dark' : this.settings.theme;
     this.statusStripEl?.classList.toggle('is-bleed', isBleed);
   }
 
@@ -991,6 +1034,19 @@ export class ReaderView {
       capture: true,
       signal: ctrl.signal,
     });
+    window.addEventListener('resize', () => this.handlePcViewportResize(), {
+      signal: ctrl.signal,
+    });
+  }
+
+  private isPcTocSidebarMode(): boolean {
+    return !isNativeAndroid() && window.innerWidth >= 900;
+  }
+
+  private handlePcViewportResize(): void {
+    if (this.pcTocOpen && !this.isPcTocSidebarMode()) {
+      this.togglePcTocSidebar(false);
+    }
   }
 
   private handleReaderKeydown(e: KeyboardEvent): void {
@@ -1022,6 +1078,21 @@ export class ReaderView {
       }
     }
 
+    if (
+      !isNativeAndroid() &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      (e.key === 't' || e.key === 'T') &&
+      !this.sheetBackdropEl &&
+      !this.spreadModal &&
+      this.isPcTocSidebarMode()
+    ) {
+      e.preventDefault();
+      this.togglePcTocSidebar();
+      return;
+    }
+
     if (e.key === 'Escape') {
       e.preventDefault();
       if (!this.hasOpenOverlay()) {
@@ -1043,6 +1114,9 @@ export class ReaderView {
   }
 
   private handleReaderWheel(e: WheelEvent): void {
+    const targetEl = e.target as Element | null;
+    if (targetEl?.closest?.('.yj-toc-sidebar')) return;
+
     if ((e.ctrlKey || e.metaKey) && !this.sheetBackdropEl && !this.spreadModal && this.isMediaBook()) {
       e.preventDefault();
       const step =
@@ -1180,6 +1254,10 @@ export class ReaderView {
       const slider = this.bottomHudEl.querySelector('#yj-rd-progress-slider') as HTMLInputElement | null;
       if (slider) slider.value = String(Math.round((info.fraction || 0) * 1000));
       this.updateProgressHudDisplay(info);
+    }
+
+    if (this.pcTocOpen) {
+      this.syncPcTocSidebarActive(false);
     }
 
     this.updateFixedPageFab();
@@ -1889,8 +1967,10 @@ export class ReaderView {
     this.hudVisible = visible;
     this.topHudEl.classList.toggle('hidden', !visible);
     this.bottomHudEl.classList.toggle('hidden', !visible);
+    this.pcTocToggleEl?.classList.toggle('is-hud-open', visible);
     if (visible) {
       this.updateProgressHudDisplay(this.currentRelocate);
+      this.syncBottomHudButtons();
     }
     this.pageCommentFabEl?.classList.toggle('yj-fab-hidden', !visible);
     this.spreadFabEl?.classList.toggle('yj-fab-hidden', !visible);
@@ -2523,6 +2603,182 @@ export class ReaderView {
     }
 
     return null;
+  }
+
+  private ensurePcTocSidebar(): HTMLElement {
+    if (this.pcTocSidebarEl) return this.pcTocSidebarEl;
+
+    const sidebar = document.createElement('aside');
+    sidebar.className = 'yj-toc-sidebar';
+    sidebar.setAttribute('aria-label', '书籍目录');
+    sidebar.innerHTML = `
+      <div class="yj-pc-toc-header">
+        <span id="yj-pc-toc-title" class="yj-pc-toc-title">目录</span>
+        <div class="yj-pc-toc-actions">
+          <button type="button" id="yj-pc-toc-locate" class="yj-pc-toc-btn" title="定位到当前阅读章节">定位</button>
+          <button type="button" id="yj-pc-toc-close" class="yj-pc-toc-btn" title="收起目录 (快捷键 T)">收起</button>
+        </div>
+      </div>
+      <div class="yj-pc-toc-body" id="yj-pc-toc-body"></div>
+    `;
+    sidebar.querySelector('#yj-pc-toc-locate')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.syncPcTocSidebarActive(true, true);
+    });
+    sidebar.querySelector('#yj-pc-toc-close')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.togglePcTocSidebar(false);
+    });
+    this.stageEl.appendChild(sidebar);
+    this.pcTocSidebarEl = sidebar;
+    return sidebar;
+  }
+
+  private renderPcTocSidebarList(): void {
+    const sidebar = this.ensurePcTocSidebar();
+    const toc = this.engine.getToc();
+    const titleEl = sidebar.querySelector('#yj-pc-toc-title');
+    if (titleEl) titleEl.textContent = `目录 (${toc.length})`;
+
+    const body = sidebar.querySelector<HTMLElement>('#yj-pc-toc-body');
+    if (!body) return;
+    body.innerHTML = '';
+    this.pcTocRows = [];
+
+    if (toc.length === 0) {
+      body.innerHTML = `<div class="yj-pc-toc-empty">本书暂无内嵌目录</div>`;
+      return;
+    }
+
+    const progressInput = this.buildProgressInput(this.currentRelocate);
+    const sectionMetrics = this.engine.getSectionSizeMetrics();
+
+    const appendItems = (items: TocItem[], depth = 0): void => {
+      for (const item of items) {
+        const row = document.createElement('div');
+        row.className = 'yj-toc-row';
+        row.style.paddingLeft = `${10 + depth * 14}px`;
+
+        const headEl = document.createElement('div');
+        headEl.className = 'yj-toc-row-head';
+
+        const labelEl = document.createElement('div');
+        labelEl.className = 'yj-toc-row-title';
+        labelEl.textContent = item.label || '章节';
+        headEl.appendChild(labelEl);
+
+        const sectionIndex = this.engine.resolveTocSectionIndex(item);
+        const pageNumber = computeTocPageNumber({
+          sectionIndex,
+          sectionTotal: progressInput.sectionTotal,
+          isPageBased: progressInput.isPageBased,
+          locationTotal: progressInput.locationTotal,
+          sectionPrefixSize: sectionIndex !== null ? sectionMetrics.prefixSizes[sectionIndex] : undefined,
+          totalSize: sectionMetrics.totalSize,
+          sectionFraction: sectionIndex !== null ? sectionMetrics.sectionFractions[sectionIndex] : undefined,
+        });
+        if (pageNumber !== null) {
+          const pageEl = document.createElement('span');
+          pageEl.className = 'yj-toc-row-page';
+          pageEl.textContent = String(pageNumber);
+          headEl.appendChild(pageEl);
+        }
+
+        row.appendChild(headEl);
+        row.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.milestoneTracker?.markNonSequentialJump();
+          if (this.mangaScroll) {
+            const idx = this.engine.resolveTocHrefToSectionIndex(item);
+            this.mangaScroll.goTo(Math.max(0, idx));
+          } else {
+            void this.engine.goToTocItem(item);
+          }
+        });
+
+        body.appendChild(row);
+        this.pcTocRows.push({ item, rowEl: row });
+        if (item.subitems?.length) appendItems(item.subitems, depth + 1);
+      }
+    };
+
+    appendItems(toc);
+  }
+
+  private syncPcTocSidebarActive(centerScroll: boolean, smooth = false): void {
+    const sidebar = this.pcTocSidebarEl;
+    if (!sidebar) return;
+    const body = sidebar.querySelector<HTMLElement>('#yj-pc-toc-body');
+    const activeItem = this.findActiveTocItem(this.engine.getToc());
+    const progressFullText = formatProgressDisplay(this.buildProgressInput(this.currentRelocate)).fullText;
+
+    let activeRowEl: HTMLDivElement | null = null;
+    for (const entry of this.pcTocRows) {
+      const isActive = activeItem !== null && entry.item === activeItem;
+      entry.rowEl.classList.toggle('active', isActive);
+      let curEl = entry.rowEl.querySelector<HTMLDivElement>('.yj-toc-row-current');
+      if (isActive) {
+        activeRowEl = entry.rowEl;
+        if (!curEl) {
+          curEl = document.createElement('div');
+          curEl.className = 'yj-toc-row-current';
+          entry.rowEl.appendChild(curEl);
+        }
+        curEl.textContent = `→ 当前读到 ${progressFullText}`;
+      } else if (curEl) {
+        curEl.remove();
+      }
+    }
+
+    if (activeRowEl) {
+      if (centerScroll) {
+        requestAnimationFrame(() => {
+          activeRowEl?.scrollIntoView({ block: 'center', behavior: smooth ? 'smooth' : 'auto' });
+        });
+      } else if (activeItem !== this.lastPcTocActiveItem && body) {
+        const bodyRect = body.getBoundingClientRect();
+        const rowRect = activeRowEl.getBoundingClientRect();
+        if (rowRect.top < bodyRect.top + 8 || rowRect.bottom > bodyRect.bottom - 8) {
+          activeRowEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+      }
+    }
+
+    this.lastPcTocActiveItem = activeItem;
+  }
+
+  private togglePcTocSidebar(forceOpen?: boolean): void {
+    const next = forceOpen !== undefined ? forceOpen : !this.pcTocOpen;
+    if (next) {
+      if (!this.isPcTocSidebarMode()) return;
+      this.closeSheet();
+      this.ensurePcTocSidebar();
+      this.renderPcTocSidebarList();
+      this.pcTocOpen = true;
+      this.shellEl.classList.add('pc-toc-open');
+      this.pcTocToggleEl?.classList.add('active');
+      if (this.hudVisible) {
+        this.toggleHud(false);
+      }
+      this.syncBottomHudButtons();
+      this.syncPcTocSidebarActive(true, false);
+    } else {
+      this.pcTocOpen = false;
+      this.shellEl.classList.remove('pc-toc-open');
+      this.pcTocToggleEl?.classList.remove('active');
+      this.syncBottomHudButtons();
+    }
+  }
+
+  private closePcTocSidebar(): void {
+    this.pcTocOpen = false;
+    this.shellEl?.classList.remove('pc-toc-open');
+    this.pcTocSidebarEl?.remove();
+    this.pcTocSidebarEl = null;
+    this.pcTocToggleEl?.remove();
+    this.pcTocToggleEl = null;
+    this.pcTocRows = [];
+    this.lastPcTocActiveItem = null;
   }
 
   private openTocSheet(): void {
@@ -3610,6 +3866,7 @@ export class ReaderView {
     this.mangaScrollHostEl = null;
     this.closeSearchStepper();
     this.closeSheet();
+    this.closePcTocSidebar();
     this.hideSelectionPill();
     this.qidian.destroy();
     this.manga.destroy();

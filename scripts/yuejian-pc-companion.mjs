@@ -3,6 +3,80 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const LOCAL_DIST_DIR = path.resolve(SCRIPT_DIR, '..', 'dist');
+const SERVE_LOCAL_DIST = process.env.YUEJIAN_SERVE_LOCAL_DIST !== '0';
+
+const DIST_MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json; charset=utf-8',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm',
+  '.txt': 'text/plain; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+};
+
+function hasLocalDist() {
+  return SERVE_LOCAL_DIST && fs.existsSync(path.join(LOCAL_DIST_DIR, 'index.html'));
+}
+
+function tryServeLocalDist(req, res, pathname) {
+  if (!hasLocalDist()) return false;
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  if (pathname.startsWith('/api/') || pathname.startsWith('/_companion/')) return false;
+
+  let decodedPath = pathname === '/' ? '/index.html' : pathname;
+  try {
+    decodedPath = decodeURIComponent(decodedPath);
+  } catch {
+    return false;
+  }
+
+  const relPath = decodedPath.replace(/^[/\\]+/, '');
+  const resolved = path.resolve(LOCAL_DIST_DIR, relPath);
+  const rootPrefix = LOCAL_DIST_DIR.endsWith(path.sep)
+    ? LOCAL_DIST_DIR
+    : `${LOCAL_DIST_DIR}${path.sep}`;
+  if (resolved !== LOCAL_DIST_DIR && !resolved.startsWith(rootPrefix)) {
+    return false;
+  }
+
+  let stat;
+  try {
+    stat = fs.statSync(resolved);
+  } catch {
+    return false;
+  }
+  if (!stat.isFile()) return false;
+
+  const ext = path.extname(resolved).toLowerCase();
+  const contentType = DIST_MIME_TYPES[ext] || 'application/octet-stream';
+  const cacheControl = ext === '.html' ? 'no-cache' : 'public, max-age=300';
+
+  res.writeHead(200, {
+    'Content-Type': contentType,
+    'Content-Length': stat.size,
+    'Cache-Control': cacheControl,
+  });
+  if (req.method === 'HEAD') {
+    res.end();
+    return true;
+  }
+  fs.createReadStream(resolved).pipe(res);
+  return true;
+}
 
 const PROXY_HOST = '127.0.0.1';
 const PROXY_PORT = Number(process.env.YUEJIAN_PROXY_PORT || 18899);
@@ -798,11 +872,12 @@ async function handleRequest(req, res) {
     sendJson(res, 200, {
       ok: true,
       app: 'YueJianCompanion',
-      version: '2.3.1',
+      version: '2.3.6',
       proxyUrl: `http://localhost:${PROXY_PORT}`,
       connected: Boolean(currentTarget),
       target: currentTarget ? `${currentTarget.ip}:${currentTarget.port}` : null,
       source: currentTarget?.source || null,
+      localDistEnabled: hasLocalDist(),
       lastDiscoveryAt,
     });
     return;
@@ -861,6 +936,10 @@ async function handleRequest(req, res) {
   if (!target) {
     void discoverPhone(false);
     sendWaitingOrOffline(req, res);
+    return;
+  }
+
+  if (tryServeLocalDist(req, res, pathname)) {
     return;
   }
 
